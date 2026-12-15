@@ -9,10 +9,12 @@ function petLineup(pet) {
 }
 function mountMascotCompanion() {
   let stage, anchor, rig, sleepOnIdle, habitat, lastType = 0;
-  let previewTimer, preview, live='idle', station='';
+  let previewTimer, releaseTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
   function release() {
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
     clearTimeout(previewTimer);
     preview=null; live='idle';station='';
     rig?.dispose();
@@ -22,13 +24,16 @@ function mountMascotCompanion() {
   }
   function avoidDock() {
     if (!stage) return 0;
-    const rect = stage.getBoundingClientRect();
-    const covered = Math.min(rect.width - 185,rect.right - (win.innerWidth - config.dockWidth));
-    const offset = de.dataset.codexPrismOpen && !de.dataset.codexPrismDocked ? Math.max(0,Math.ceil(covered)) : 0;
-    stage.style.setProperty('--cp-prop-inset', (offset + 18) + 'px');
-    if (rig && stage.dataset.obstacle !== String(offset)) {
+    let offset = 0;
+    if (de.dataset.codexPrismOpen && !de.dataset.codexPrismDocked) {
+      const rect = stage.getBoundingClientRect();
+      const covered = Math.min(rect.width - 185,rect.right - (win.innerWidth - config.dockWidth));
+      offset = Math.max(0,Math.ceil(covered));
+    }
+    if (stage.dataset.obstacle !== String(offset)) {
+      stage.style.setProperty('--cp-prop-inset', (offset + 18) + 'px');
       stage.dataset.obstacle = String(offset);
-      rig.setState({ popoverRightWidth:offset ? offset + 36 : 0 });
+      rig?.setState({ popoverRightWidth:offset ? offset + 36 : 0 });
     }
     return offset ? offset + 36 : 0;
   }
@@ -69,16 +74,34 @@ function mountMascotCompanion() {
   function apply(composer, task, activity, demo=false) {
     const pet = config.mascot;
     const target = composer?.parentElement;
-    if (!config.enabled || !pet.enabled || !target) return release();
-    if (anchor !== target || sleepOnIdle !== pet.sleepOnIdle || !stage?.isConnected) {
+    if (!config.enabled || !pet.enabled) return release();
+    if (!target) {
+      if (stage && !releaseTimer) {
+        stage.remove();
+        anchor?.removeAttribute('data-cp-stage-parent');
+        anchor = null;
+        rig?.park();
+        releaseTimer = setTimeout(release, 500);
+      }
+      return;
+    }
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    if (!stage || sleepOnIdle !== pet.sleepOnIdle) {
       release();
-      anchor = target;
       sleepOnIdle = pet.sleepOnIdle;
       stage = doc.createElement('div');
       stage.id = 'codex-prism-mascot-host';
       stage.className = 'cp-dual-stage';
+    }
+    if (stage.parentElement !== target) {
+      anchor?.removeAttribute('data-cp-stage-parent');
+      anchor = target;
+      clearTimeout(previewTimer);
+      preview = null;
       if (getComputedStyle(anchor).position === 'static') anchor.setAttribute('data-cp-stage-parent', '');
       anchor.append(stage);
+      rig?.resume();
     }
     const nextTask=moving() && pet.taskReactions ? task : 'idle';
     if (live!==nextTask || !moving() || !pet.taskReactions) {
@@ -87,7 +110,7 @@ function mountMascotCompanion() {
     live=nextTask;
     station=config.petWorkbench && moving() && task==='working' ? (activity||'working') : '';
     setAttr(stage,'data-workbench',station||null);
-    stage.dataset.size = pet.size;
+    setAttr(stage,'data-size',pet.size);
     const lineup=petLineup(pet);
     const roster = { minis:pet.minis };
     for(const kind of lineup)roster[species[kind]]=1;

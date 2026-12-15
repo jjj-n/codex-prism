@@ -3,6 +3,7 @@
  * surfaces. Never replace transcript nodes or animate historical turns. */
 function mountConversation() {
   let pane, composer, rim, layer, sky, glyphs, waves, gridKey;
+  let parkedField, releaseTimer, warmupId;
   let streaming = false, home = false, focused = false;
   let rescanId = 0, frameId = 0, last = 0, wakeUntil = 0, finishAt = 0;
   let pointer = null, lastPointer = 0, skyKey = '';
@@ -29,6 +30,9 @@ function mountConversation() {
     if (resting && !streaming) {
       rim?.cancelPendingRaf();
       if (last) {cancelAnimationFrame(frameId); frameId=wakeUntil=0;}
+      if (!warmupId && !parkedField && !home && config.ripple === 'home') {
+        warmupId = win.requestIdleCallback?.(prepareHomeField);
+      }
     }
   });
   const pacer=createFramePacer();
@@ -79,24 +83,62 @@ function mountConversation() {
     rim.rescanNow();
     rim.mountNewBoxes();
   }
+  // Compile the home-only ripple effect once during idle reading. Keep the
+  // backing buffer tiny until the first new chat actually becomes visible.
+  function prepareHomeField() {
+    warmupId = 0;
+    if (disposed || !resting || streaming || paused() || doc.hidden || !pane?.isConnected ||
+        !sky || home || parkedField || glyphs || config.ripple !== 'home') return;
+    const cols = Math.ceil(pane.clientWidth / rippleCore.RIPPLE.cellWidth);
+    const rows = Math.ceil(pane.clientHeight / rippleCore.RIPPLE.cellHeight);
+    if (!cols || !rows) return;
+    const canvas = doc.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const field = rippleCore.createGlyphField(canvas,cols,rows,rippleCore.createWaveField(cols,rows),{});
+    parkedField = { canvas, glyphs:field };
+  }
   function releaseSky() {
+    if (warmupId) win.cancelIdleCallback(warmupId);
+    warmupId = 0;
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
     cancelAnimationFrame(frameId);
     frameId = 0;
     sky?.dispose();
     glyphs?.dispose();
+    parkedField?.glyphs.dispose();
+    parkedField = null;
     layer?.remove();
     sky = glyphs = waves = layer = gridKey = pointer = null;
     skyKey=''; needsPaint=false; wakeUntil=last=0;
   }
   function syncSky() {
     const field = !config.performanceMode && (config.ripple === 'all' || (home && config.ripple === 'home'));
-    if (config.performanceMode && (sky || glyphs)) releaseSky();
-    if (!pane || !config.enabled || config.intensity === 0 || (!config.ambientGlow && !field)) return releaseSky();
+    if (config.performanceMode && (sky || glyphs || parkedField)) releaseSky();
+    if (!config.enabled || config.intensity === 0) return releaseSky();
+    if (!pane) {
+      // The next composer can arrive a frame after the previous pane unmounts.
+      if (layer && !releaseTimer) {
+        layer.remove();
+        releaseTimer = setTimeout(releaseSky, 500);
+      }
+      return;
+    }
+    clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    if (!config.ambientGlow && !field) return releaseSky();
+    if (parkedField && config.ripple !== 'home') {
+      parkedField.glyphs.dispose();
+      parkedField = null;
+    }
     if (!layer) {
       layer = doc.createElement('div');
       layer.className = 'cp-atmosphere';
       layer.setAttribute('aria-hidden','true');
+    }
+    if (layer.parentElement !== pane) {
       pane.prepend(layer);
+      skyKey = '';
     }
     setAttr(layer,'data-home',+home);
     if (config.performanceMode) return;
@@ -113,11 +155,15 @@ function mountConversation() {
       sky.dispose(); sky = null;
       layer.querySelector('.cp-horizon')?.remove();
     }
-    sky?.resize(w, Math.min(h, home ? 540 : 340), Math.min(home ? 1 : .85, devicePixelRatio));
+    sky?.resize(w, Math.min(h, home ? 540 : 340), Math.min(home ? 1 : .85, devicePixelRatio), !home);
     sky?.invalidate();
     if (field && gridKey !== w + '/' + h) {
       const cols = Math.ceil(w / rippleCore.RIPPLE.cellWidth), rows = Math.ceil(h / rippleCore.RIPPLE.cellHeight);
-      const cv = layer.querySelector('.cp-runes') || doc.createElement('canvas');
+      const cv = parkedField?.canvas || layer.querySelector('.cp-runes') || doc.createElement('canvas');
+      if (parkedField) {
+        glyphs = parkedField.glyphs;
+        parkedField = null;
+      }
       cv.className = 'cp-runes';
       if (!cv.isConnected) layer.append(cv);
       cv.width = w; cv.height = h;
@@ -126,9 +172,17 @@ function mountConversation() {
       else glyphs = rippleCore.createGlyphField(cv,cols,rows,waves,{});
       gridKey = w + '/' + h;
     } else if (!field && glyphs) {
-      glyphs.dispose();
+      const canvas = layer.querySelector('.cp-runes');
+      if (canvas && config.ripple === 'home') {
+        // Keep one compiled field for the next new chat, without a full-size drawing buffer.
+        canvas.remove();
+        canvas.width = canvas.height = 1;
+        parkedField = { canvas, glyphs };
+      } else {
+        glyphs.dispose();
+        canvas?.remove();
+      }
       glyphs = gridKey = waves = pointer = null;
-      layer.querySelector('.cp-runes')?.remove();
     }
     glyphs?.invalidate();
     wake();
@@ -178,7 +232,7 @@ function mountConversation() {
     hold(145);
   }
   function wake(duration = 0) {
-    if (!layer || doc.hidden || disposed || config.performanceMode) return;
+    if (!pane || !layer || doc.hidden || disposed || config.performanceMode) return;
     if (paused() && !(away && !last)) {needsPaint=true;return;}
     needsPaint=false;
     if (moving() && doc.hasFocus() && (!resting || streaming)) wakeUntil = Math.max(wakeUntil, performance.now() + duration);
@@ -253,7 +307,12 @@ function mountConversation() {
     const same = next && composer === next;
     pendingScan=false;
     if (composer !== next) { endTyping(); endScroll(); releaseRim(); composer = next; rimDirty=true;pickerOpen=false; }
-    if (pane !== main) { releaseSky(); pane = main; }
+    if (pane !== main) {
+      cancelAnimationFrame(frameId);
+      frameId = last = wakeUntil = finishAt = 0;
+      pointer = null;
+      pane = main;
+    }
     const targets = new Set([...candidates, ...(pane ? [pane] : [])]);
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }

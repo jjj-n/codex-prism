@@ -2017,9 +2017,9 @@ outColor = clamp(vec4(premulRgb, outAlpha), 0., 1.);
     const isConvGlow = opts.conv !== U ? !!opts.conv : /\bcp-conv-glow\b/.test(String(canvas.className || ''));
     let cssW = mx(0, Number(opts.width ?? canvas.clientWidth ?? 0)), cssH = mx(0, Number(opts.height ?? canvas.clientHeight ?? 0));
     const maxDpr = extRen ? 2 : 1.75;
-    const capGlowDpr = (nw, nh, rawD) => {
+    const capGlowDpr = (nw, nh, rawD, conversation = isConvGlow) => {
       let nd = mx(0.5, mn(maxDpr, Number(rawD || 1)));
-      if (!extRen && isConvGlow && ren?.mode === 'webgl2' && nw > 0 && nh > 0) {
+      if (!extRen && conversation && ren?.mode === 'webgl2' && nw > 0 && nh > 0) {
         const area = nw * nd * nh * nd;
         if (area > MAX_GLOW_BACKING_PIXELS) nd = mx(0.5, M.floor(nd * M.sqrt(MAX_GLOW_BACKING_PIXELS / area) * 1000) / 1000);
       }
@@ -2043,9 +2043,9 @@ outColor = clamp(vec4(premulRgb, outAlpha), 0., 1.);
     const onCL = (e) => { e?.preventDefault?.(); try { opts?.onContextLost?.(e); } catch {} };
     const onCR = () => { try { ren?.build?.(); } catch {} stale = true; };
     if (!extRen && canvas.addEventListener) { canvas.addEventListener('webglcontextlost', onCL); canvas.addEventListener('webglcontextrestored', onCR); }
-    function syncSize(w, h, ndIn) {
+    function syncSize(w, h, ndIn, conversation) {
       const nw = mx(0, M.round(Number(w || 0))), nh = mx(0, M.round(Number(h || 0)));
-      const nd = capGlowDpr(nw, nh, ndIn || dpr || 1);
+      const nd = capGlowDpr(nw, nh, ndIn || dpr || 1, conversation);
       if (extRen) {
         if (extRen.resize(nw, nh, nd)) { cssW = nw; cssH = nh; dpr = nd; clrZ = false; stale = true; }
         return;

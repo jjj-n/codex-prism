@@ -1060,6 +1060,45 @@ test('long conversations bound bubble queries and keep native scroll height and 
 });
 
 
+test('New chat reuses the glow, ripple renderer and four pets across pane replacements',async t=>{
+  const page=await fixture(t,{motionLevel:'smooth',ambientGlow:true,ripple:'home',
+    mascot:{enabled:true,customTeam:true,lineup:['whale','clawd','dragon','cat']}});
+  page.setDefaultTimeout(4000);
+  const result=await page.evaluate(async markup=>{
+    const frame=()=>new Promise(requestAnimationFrame);
+    const original=new DOMParser().parseFromString(markup,'text/html').querySelector('main');
+    const sky=document.querySelector('.cp-horizon');
+    const stage=document.querySelector('#codex-prism-mascot-host');
+    const pane=home=>{
+      const main=original.cloneNode(true);
+      if(home){
+        main.querySelector('[data-composer-placement]').dataset.composerPlacement='home';
+        main.querySelector('[data-thread-scroll-footer]').removeAttribute('data-thread-scroll-footer');
+      }
+      return main;
+    };
+    document.querySelector('main').replaceWith(pane(true));
+    await frame(); await frame();
+    const field=document.querySelector('.cp-runes');
+    document.querySelector('main').replaceWith(pane(false));
+    await frame(); await frame();
+    const parked=!field.isConnected && field.width===1;
+    const parent=document.querySelector('main').parentElement;
+    document.querySelector('main').remove();
+    await frame(); await frame();
+    parent.append(pane(true));
+    await frame(); await frame();
+    return {
+      parked, glow:sky===document.querySelector('.cp-horizon'),
+      field:field===document.querySelector('.cp-runes') && field.width>1,
+      stage:stage===document.querySelector('#codex-prism-mascot-host'),
+      pets:stage.querySelectorAll('[data-mascot-id] canvas').length,
+      layers:document.querySelectorAll('.cp-atmosphere').length,
+    };
+  },html);
+  assert.deepEqual(result,{parked:true,glow:true,field:true,stage:true,pets:4,layers:1});
+});
+
 test('a new thread can replace the home editor during send and report activity without a stop button while awaiting approval',async t=>{
   const page=await fixture(t,workSettings);
   await page.locator('.ProseMirror').focus();
@@ -1935,9 +1974,9 @@ test('v0.2.0 host accepts updated UI sources, keeps choices through sync, rollba
   assert.deepEqual(errors,[]);
 });
 
-test('Desktop visibility preserves the pet stack and habitat',async t=>{
+for(const habitat of ['auto','lantern']) test('Desktop visibility preserves the stack with '+habitat+' habitat',async t=>{
   const page=await fixture(t,{language:'zh-CN',motionLevel:'smooth',deepSleep:true,
-    mascot:{enabled:true,customTeam:true,lineup:['cat','dragon','whale','clawd'],habitat:'lantern'}});
+    mascot:{enabled:true,customTeam:true,lineup:['cat','dragon','whale','clawd'],habitat}});
   page.setDefaultTimeout(4500);
   await page.keyboard.press('Alt+Shift+p');
   await page.locator('[data-tab=mascot]').click();
@@ -1959,14 +1998,19 @@ test('Desktop visibility preserves the pet stack and habitat',async t=>{
     const current=document.querySelector('#codex-prism-mascot-host');
     const tops=[...current.querySelectorAll('[data-mascot-id]')].map(el=>el.getBoundingClientRect().top);
     return {
-      sameMode:prop.dataset.habitatMode===before,
+      before, fading:prop.getAnimations().length>0,
       sameStage:current===stage,
       sameProp:current.querySelector('.cp-rig-habitat-prop')===prop,
       stacked:Math.max(...tops)-Math.min(...tops)>10,
       painted:[...current.querySelectorAll('[data-mascot-id] canvas')].every(canvas=>canvas.width>0),
     };
   });
-  assert.deepEqual(result,{sameMode:true,sameStage:true,sameProp:true,stacked:true,painted:true});
+  const {before,...state}=result;
+  assert.deepEqual(state,{sameStage:true,sameProp:true,stacked:true,painted:true,fading:habitat==='auto'});
+  const prop=page.locator('.cp-rig-habitat-prop');
+  if(habitat==='auto'){
+    await page.waitForFunction(before=>document.querySelector('.cp-rig-habitat-prop').dataset.habitatMode!==before,before);
+  }else assert.equal(await prop.getAttribute('data-habitat-mode'), 'lantern');
 });
 
 test('Changing the free team order returns stacked actors to their new slots',async t=>{

@@ -1627,6 +1627,12 @@ const mascotRig = (function (G) {
     const habitatSeed = isFin(options.habitatSeed) ? floor(Number(options.habitatSeed)) : floor(random() * 60);
     const getWallNow = isFn(options.getNow) ? options.getNow : () => Date.now();
     const habSvgCache = {};
+    let returnHabitat, habitatFade, habitatWasHidden = isDocHidden();
+    const habitatHour = () => floor(getWallNow() / 36e5);
+    const stopHabitatFade = () => {
+      habitatFade?.cancel();
+      habitatFade = null;
+    };
     const resolveHabitatMode = (force = false) => {
       if (habitatPreview !== 'auto') return habitatPreview;
       const wNow = getWallNow();
@@ -1676,9 +1682,10 @@ const mascotRig = (function (G) {
     const setOptA = (el, k, on, v) => (on ? el?.setAttribute?.(k, v) : el?.removeAttribute?.(k));
     const renderHabitatProp = (force = false) => {
       if (isVramSleepState()) return;
-      if (!force && tickIdx - habCheckTick < 10 && lastHabitatKey) return;
+      if (!force && (habitatFade?.playState === 'running' || (tickIdx - habCheckTick < 10 && lastHabitatKey))) return;
       habCheckTick = tickIdx;
-      const mode = resolveHabitatMode(force);
+      const mode = habitatPreview === 'auto' && returnHabitat?.hour === habitatHour()
+        ? returnHabitat.mode : resolveHabitatMode(force);
       if (!force && mode === lastHabitatKey) return;
       lastHabitatKey = mode;
       const uri = buildHabitatSvgUri(mode);
@@ -1688,6 +1695,23 @@ const mascotRig = (function (G) {
       setOptA(habitatEl, 'data-habitat-light', Boolean(lk), lk);
     };
     renderHabitatProp(true);
+
+    const rotateHabitatOnReturn = () => {
+      const mode = HABITAT_MODES[(HABITAT_MODES.indexOf(lastHabitatKey) + 1) % HABITAT_MODES.length];
+      const swap = () => {
+        returnHabitat = { hour: habitatHour(), mode };
+        renderHabitatProp(true);
+      };
+      if (reducedMotion || !isFn(habitatEl.animate)) { swap(); return; }
+      const fadeOut = habitatEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 85, fill: 'forwards' });
+      habitatFade = fadeOut;
+      fadeOut.onfinish = () => {
+        if (habitatFade !== fadeOut) return;
+        swap();
+        fadeOut.cancel();
+        habitatFade = habitatEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 115 });
+      };
+    };
 
     const resizeStageCvs = () => {
       for (const a of activeMainActors()) {
@@ -3995,6 +4019,7 @@ const mascotRig = (function (G) {
         for (const a of activeMainActors()) startClip(a, 'slashCompact', 2800, a.kind === 'cat' || a.kind === 'whale' ? { mirror: true } : {});
       },
       schedule(workers, partners, fP) {
+        stopHabitatFade(); returnHabitat = undefined;
         scheduleWatchUntil = getWallNow() + 18e5;
         renderHabitatProp(true);
         for (const w of workers) startClip(w, 'slashSchedule', 2600);
@@ -4135,7 +4160,16 @@ const mascotRig = (function (G) {
     regEvs(win, [['blur', clearSbYield, { passive: true }]]);
     const onVisibilityChange = () => {
       if (disposed) return;
-      if (isDocHidden()) { setSbYield(false); releaseAllDrags(); }
+      const hidden = isDocHidden();
+      const returned = habitatWasHidden && !hidden;
+      habitatWasHidden = hidden;
+      if (hidden) {
+        stopHabitatFade();
+        setSbYield(false);
+        releaseAllDrags();
+      } else if (returned && habitatPreview === 'auto' && !isVramSleepState()) {
+        rotateHabitatOnReturn();
+      }
       syncHeartbeat();
       // Visibility may recover before focus on virtual desktop switches.
       if (!isVramSleepState() && vramReclaimed) renderAllFrames();
@@ -4393,6 +4427,7 @@ const mascotRig = (function (G) {
         return target ? feedActor(target, item) : false;
       },
       setHabitatPreview(mode = 'auto') {
+        if (mode !== habitatPreview) { stopHabitatFade(); returnHabitat = undefined; }
         habitatPreview = mode === 'auto' || HABITAT_MODES.includes(mode) ? mode : 'auto';
         renderHabitatProp(true);
         if (canDrawNow()) renderAllFrames();
@@ -4496,6 +4531,7 @@ const mascotRig = (function (G) {
       flushBond() { return gB()?.flush() || false; },
       destroy() { this.dispose(); },
       dispose() {
+        stopHabitatFade();
         disposed = true; sbYield = false; setOptA(hostEl, 'data-cp-mascot-sb-yield', false, '1');
         rim.on = false; rim.s = 0; rimSig = '0'; bnd?.dispose(); bnd = null;
         try { getHopApi()?.cancelForStage?.(hostEl); } catch {}
