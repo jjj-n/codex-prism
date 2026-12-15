@@ -8,7 +8,7 @@ function petLineup(pet) {
   return [pet.species,...petKinds.filter(k=>k!==pet.species)];
 }
 function mountMascotCompanion() {
-  let stage, anchor, rig, sleepOnIdle, habitat, lastType = 0;
+  let stage, anchor, rig, sleepOnIdle, habitat, lastType = -Infinity;
   let previewTimer, releaseTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
@@ -138,14 +138,15 @@ function mountMascotCompanion() {
     if (moving()) rig?.notify(event, data);
   }
   function type(ev) {
-    if (!rig || !moving() || ev.isComposing || !ev.target.matches?.(editorSel) || ev.target.parentElement?.closest(composerSel)?.parentElement !== anchor) return;
+    if (!rig || !anchor || !moving() || !ev.target.closest?.(editorSel) || ev.target.closest(composerSel)?.parentElement !== anchor) return;
     const now = performance.now();
-    const mark = ev.data?.slice(-1);
+    const composing = ev.isComposing || ev.type === 'compositionupdate';
+    const mark = composing ? '' : ev.data?.slice(-1);
     const punctuation = /^[?？!！]$/.test(mark || '');
-    if (now - lastType < (config.inputPriority ? 108 : 54) && !punctuation) return;
+    if (now - lastType < (config.inputPriority ? 108 : 54) && !punctuation && ev.type !== 'compositionend') return;
     lastType = now;
     rig.onUserType(punctuation ? mark : '');
-    if (stage.hasAttribute('data-snow') && stage.childElementCount < 26) {
+    if (!composing && stage.hasAttribute('data-snow') && stage.childElementCount < 26) {
       const rect = doc.getSelection()?.rangeCount && doc.getSelection().getRangeAt(0).getBoundingClientRect();
       const x = rect?.left ? rect.left - anchor.getBoundingClientRect().left : 30;
       const right=stage.clientWidth-10;
@@ -165,6 +166,7 @@ function mountMascotCompanion() {
     }
   }
   listen(doc, 'input', type, { capture:true });
+  listen(doc, 'compositionupdate', type, { capture:true });
   listen(doc, 'compositionend', type, { capture:true });
   listen(doc, 'click', ev => {
     if (ev.target.closest?.('[data-markdown-copy]')) notify('code-copied');
