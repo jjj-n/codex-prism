@@ -1336,7 +1336,7 @@ const mascotRig = (function (G) {
       };
       fillKeys(a, 'x,y,vx,vy,rot,overrideUntil,overrideRot,clipStartTick,symUntil,flying,throws,lastThrowAt,pokeCount,lastPokeAt,nodY,nodUntil,eyeScan,seqStartTick,glanceDir,glanceUntil,balRot,passBoostUntil,lastDomRot,awakeUntil,typeWriteUntil', 0);
       fillKeys(a, 'sqx,sqy,patrolDir,twitchLen', 1);
-      fillKeys(a, 'blinkTick,breathTick,twitchTick,snapTick,forceTwitchStart', -99);
+      fillKeys(a, 'blinkTick,breathTick,twitchTick,snapTick,forceTwitchStart,typeWriteTick', -99);
       fillKeys(a, 'overridePose,sym,stackedOn,el,canvas,seq,seqThen,faceDir,clipParam,prevX,lastFx,lastSq,lastDomX,lastDomY,lastDomZ', null);
       fillKeys(a, 'dragging,ballisticActive,mirror,blinkDouble,glanceSecond', false);
       fillKeys(a, 'twitchSide,snapSide,forceTwitchSide', 'R');
@@ -2216,9 +2216,6 @@ const mascotRig = (function (G) {
       if (yieldMode === 'peek') return 'peek';
       const st = seqStep(actor);
       if (st) return st.pose;
-      if (actor.typeWriteUntil > now && !streaming && !hasError && !reducedMotion && isWorkingActor(actor)) {
-        return 'taskKeys';
-      }
       if (actor.overridePose && now < actor.overrideUntil) return actor.overridePose;
       if (actor.overridePose && now >= actor.overrideUntil) {
         actor.overridePose = null;
@@ -2606,6 +2603,13 @@ const mascotRig = (function (G) {
       for (const id of activeMainIds()) {
         const a = actors[id];
         if (!a || !a.canvas) continue;
+        if (a.typeWriteUntil > 0 && tickIdx !== a.typeWriteTick) {
+          const twRem = a.typeWriteUntil - now;
+          a.typeWriteUntil = 0;
+          if (twRem > 0 && !reducedMotion && !dozing && !a.dragging && !a.stackedOn && !(a.overridePose && now < a.overrideUntil)) {
+            startClip(a, 'write', twRem, { face: 'left', sym: 'note' });
+          }
+        }
         if (!a.dragging && !a.ballisticActive && !a.leap && !a.stackedOn && a.y < -0.4) startEntityBallistic(a, 0, 0, { noSnap: true });
         let pose = resolvePoseFor(a, now);
         const st = seqStep(a);
@@ -4441,13 +4445,17 @@ const mascotRig = (function (G) {
           rb('typing_punct', 1, now);
           schedTypeRender();
         } else {
-          const wasTyping = workers.some(w => w.typeWriteUntil > now);
-          for (const w of workers) {
-            if (!w.dragging && !streaming) w.typeWriteUntil = now + 1200;
-            w.nodY = PX;
-            w.nodUntil = now + 140;
-            w.eyeScan = 0;
+          const sc = mains.find((a) => a.kind === 'clawd') || workers[0];
+          const wasTyping = !!(sc && !sc.dragging && !sc.stackedOn && !workers.some((w) => w.eyeScan) && (
+            sc.typeWriteUntil > now + 400 || (sc.overridePose === 'write' && sc.overrideUntil > now + 400)
+          ));
+          if (sc && !sc.dragging && !sc.stackedOn) {
+            if (sc.overridePose === 'write' && now < sc.overrideUntil) {
+              sc.overrideUntil = now + 1200;
+              if (sc.sym === 'note') sc.symUntil = now + 1200;
+            } else { sc.typeWriteUntil = now + 1200; sc.typeWriteTick = tickIdx; }
           }
+          for (const w of workers) { w.nodY = PX; w.nodUntil = now + 140; w.eyeScan = 0; }
           clearTimeout(pauseTimer);
           pauseTimer = setTimeout(() => {
             if (disposed) return;

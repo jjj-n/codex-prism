@@ -2013,39 +2013,6 @@ for(const habitat of ['auto','lantern']) test('Desktop visibility preserves the 
   }else assert.equal(await prop.getAttribute('data-habitat-mode'), 'lantern');
 });
 
-test('Typing and IME composition animate the stacked leader without moving the team',async t=>{
-  const page=await browser.newPage();
-  t.after(()=>page.close());
-  await page.setContent(html);
-  const {script}=compileRuntimeBundle({motionLevel:'smooth',mascot:{
-    enabled:true,customTeam:true,lineup:['whale','clawd','dragon','cat']}});
-  // Capture the existing rig's layout probe only in this isolated test page.
-  await page.evaluate(source=>{
-    window.__codexPrismHostCall=()=>{};
-    Function('location',source)({protocol:'app:',host:'-',pathname:'/index.html',search:''});
-    window.rig.stackOnto('clawd','cat');
-    window.rig.stackOnto('dragon','clawd');
-    window.rig.stackOnto('whale','dragon');
-  },script.replace('rig = mascotRig.mountDualMascotStage(', 'rig = window.rig = mascotRig.mountDualMascotStage('));
-  const stack=()=>page.evaluate(()=>window.rig.getLayoutSnapshot().actors.map(a=>[a.id,a.stackedOn]));
-  const before=await stack();
-  assert.equal(before.filter(([,base])=>base).length,3);
-  const editor=page.locator('.ProseMirror');
-  await editor.focus();
-  const keyboard=()=>page.waitForFunction(()=>window.rig.getLayoutSnapshot().actors
-    .some(a=>a.id==='whale' && a.renderCache.poseKey==='taskKeys'),null,{timeout:850});
-  await page.keyboard.type('a');
-  await keyboard();
-  await page.waitForFunction(()=>window.rig.getLayoutSnapshot().actors.every(a=>a.renderCache.poseKey!=='taskKeys'),null,{timeout:2400});
-  await editor.evaluate(el=>{
-    el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
-    el.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:'ni'}));
-  });
-  await keyboard();
-  await editor.evaluate(el=>el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'你'})));
-  assert.deepEqual(await stack(),before);
-});
-
 test('Changing the free team order returns stacked actors to their new slots',async t=>{
   const page=await fixture(t,{language:'zh-CN',motionLevel:'smooth',mascot:{enabled:true,customTeam:true,lineup:['cat','dragon']}});
   page.setDefaultTimeout(4600);
