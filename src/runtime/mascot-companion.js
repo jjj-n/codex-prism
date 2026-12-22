@@ -9,10 +9,12 @@ function petLineup(pet) {
 }
 function mountMascotCompanion() {
   let stage, anchor, rig, sleepOnIdle, habitat, lastType = 0;
+  let placementFrame;
   let previewTimer, releaseTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
   function release() {
+    cancelAnimationFrame(placementFrame);
     clearTimeout(releaseTimer);
     releaseTimer = 0;
     clearTimeout(previewTimer);
@@ -62,7 +64,13 @@ function mountMascotCompanion() {
     },2600);
     return true;
   }
-  let idle=false;
+  let idle=false, scrolling=false;
+  function scrollHold(value){
+    scrolling=value;
+    if(!rig || stage.hasAttribute('data-cp-scroll-hold')===value)return;
+    setAttr(stage,'data-cp-scroll-hold',value?'':null);
+    rig.scrollHold(value);
+  }
   function rest(value) {
     idle=value;
     if (!stage || !rig) return;
@@ -93,6 +101,12 @@ function mountMascotCompanion() {
       stage = doc.createElement('div');
       stage.id = 'codex-prism-mascot-host';
       stage.className = 'cp-dual-stage';
+      // Layout reads can commit the left origin before the rig assigns its
+      // home transforms. Give the positions one paint before enabling walks.
+      stage.setAttribute('data-cp-placing','');
+      placementFrame=requestAnimationFrame(()=>{
+        placementFrame=requestAnimationFrame(()=>stage.removeAttribute('data-cp-placing'));
+      });
     }
     if (stage.parentElement !== target) {
       anchor?.removeAttribute('data-cp-stage-parent');
@@ -124,7 +138,10 @@ function mountMascotCompanion() {
       reducedMotion: !moving(), winter: pet.winter, rightReserveWidth: 55, popoverRightWidth:avoidDock(),
       leftReserveWidth: 8, sleepOnIdle, streaming: preview ? preview==='working' : !!station || live==='working', streamTier:3, workbench:preview?'':station,
     };
-    if (!rig) rig = mascotRig.mountDualMascotStage(stage, state);
+    if (!rig) {
+      rig = mascotRig.mountDualMascotStage(stage, state);
+      scrollHold(scrolling);
+    }
     else rig.setState(state);
     rest(idle);
     if (!preview && stage.dataset.task!==live) react(live,demo);
@@ -171,7 +188,7 @@ function mountMascotCompanion() {
     if (ev.target.closest?.('[data-model-picker-list] [role="menuitemradio"]:not([aria-checked="true"])')) notify('model-shift');
   }, { capture:true });
   return {
-    apply, rest, notify, avoidDock, previewTask, destroy: release,
+    apply, rest, scrollHold, notify, avoidDock, previewTask, destroy: release,
     light: rim => rig?.setRimLight(rim),
     play(kind) {
       if (!rig) return false;

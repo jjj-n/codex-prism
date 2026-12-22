@@ -1,11 +1,12 @@
-/* Codex Prism Dock · GPL-3.0-only · 2026-12-14
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
+/* Codex Prism Dock · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Port of the RMvdesi/obsidian-prism drawer, adapted to Codex window controls. */
 function mountPrismDock() {
   const host = el('div');
   host.id = 'codex-prism-dock-host';
   const shadow = host.attachShadow({mode:'open'});
   let open = false, activeTab = 'appearance', previous, titlebar;
-  let importing = false, updateTimer;
+  let importing = false, updateTimer, iconTimer;
   let toastTimer, busyTimer, confirmNode, dragging, lastRender, lastWidth, positionId;
   const views = {appearance:appearanceView,wallpaper:wallpaperView,motion:motionView,mascot:mascotView,system:systemView};
   const opener = button('trigger','Prism Dock',()=>setOpen(!open),mark());
@@ -35,7 +36,7 @@ function mountPrismDock() {
   doc.body.append(host);
   const ui = {
     filter:'all',busy:false,toast,hide,ask,refresh:()=>render(true),
-    update:{phase:'idle',current:UI_VERSION,bytes:0},requestUpdate,
+    update:{phase:'idle',current:UI_VERSION,bytes:0},requestUpdate,repairIcon,
     pick:()=>upload.click(),
     loading() {
       ui.busy=true;
@@ -44,18 +45,47 @@ function mountPrismDock() {
     },
   };
   const observer = new ResizeObserver(schedulePosition);
+  const watchedBars=new Set();
+  const visibility=new MutationObserver(schedulePosition);
+  const visibilityAttrs=['hidden','aria-hidden','inert','class','style','data-app-shell-active-page'];
+  function watchBars(bars) {
+    // A hidden bar may return without a route event. Keep its size observer
+    // alive and watch visibility on its ancestor path, not the chat subtree.
+    for (const bar of watchedBars) if (!bars.includes(bar)) {
+      observer.unobserve(bar);
+      watchedBars.delete(bar);
+    }
+    visibility.disconnect();
+    const parents=new Set();
+    for (const bar of bars) {
+      if (!watchedBars.has(bar)) { watchedBars.add(bar);observer.observe(bar); }
+      for(let n=bar;n && n!==doc.body && !parents.has(n);n=n.parentElement){
+        parents.add(n);
+        visibility.observe(n,{attributes:true,attributeFilter:visibilityAttrs});
+        if(n.hasAttribute('data-app-shell-workspace-row'))break;
+      }
+    }
+  }
+  listen(doc,'transitionend',event=>{
+    if (event.propertyName==='opacity' && [...watchedBars].some(bar=>event.target.contains(bar))) schedulePosition();
+  },{capture:true,passive:true});
   function syncPosition() {
     positionId=0;
     if (disposed) return;
     const wco=navigator.windowControlsOverlay;
     const cap=wco?.visible ? wco.getTitlebarAreaRect() : null;
-    const bar=doc.querySelector('header[data-app-shell-titlebar="true"]');
+    // Codex keeps inactive pages before the live header in the workspace.
+    const bars=[...doc.querySelectorAll(titlebarSel)];
+    watchBars(bars);
+    const bar=bars.find(node=>{
+      if (inactiveSurface(node) || !node.checkVisibility({visibilityProperty:true,opacityProperty:true})) return false;
+      const r=node.getBoundingClientRect();
+      return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;
+    });
     if (bar!==titlebar) {
       titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');
-      observer.disconnect();
       titlebar=bar;
-      if (bar) observer.observe(bar);
     }
     const r=bar?.getBoundingClientRect();
     const safe=r && r.top>=0 && r.top<16 && r.height>0 && r.height<=80;
@@ -94,6 +124,10 @@ function mountPrismDock() {
     host.style.setProperty('--ag-dock-user-width',lastWidth+'px');
     syncDockSpace();
   }
+  function requestEngineGallery() {
+    if(dock?.engineSupport && activeTab==='wallpaper' && location.pathname==='/index.html' && !win.__codexPrismEnginePanel)
+      sendHost({type:'engineGallery'});
+  }
   function setOpen(next,restore=true) {
     if (open===next) return;
     open=next;
@@ -104,8 +138,10 @@ function mountPrismDock() {
     syncDockSpace();
     mascot.avoidDock();
     if (open) {
+      schedulePosition();
       previous=doc.activeElement===host ? null : doc.activeElement;
       render(true);
+      requestEngineGallery();
       panel.focus({preventScroll:true});
     } else {
       dismiss();
@@ -116,16 +152,34 @@ function mountPrismDock() {
   }
   function updateState(state,restore=false) {
     clearTimeout(updateTimer);
+    clearTimeout(iconTimer);
     ui.update=state;
+    if(state.iconRepair==='busy') {
+      iconTimer=setTimeout(()=>iconState('failed'),25000);
+    }
     if (['checking','fetching','applying'].includes(state.phase)) {
       updateTimer=setTimeout(()=>updateState({...state,phase:'offline'}),state.phase==='checking'?15000:90000);
     }
     if (restore && !open && !doc.hidden) { activeTab='system';setOpen(true); }
     else if (activeTab==='system') render(true);
   }
+  function systemClick(event) {
+    return event instanceof MouseEvent && event.isTrusted && panel.contains(event.currentTarget) &&
+      open && activeTab==='system' && !disposed;
+  }
+  function iconState(iconRepair) {
+    clearTimeout(iconTimer);
+    ui.update={...ui.update,iconRepair};
+    if(activeTab==='system')render(true);
+  }
+  function repairIcon(event) {
+    if(!systemClick(event) || !ui.update.iconRepair || ui.update.iconRepair==='busy')return;
+    iconState('busy');
+    iconTimer=setTimeout(()=>iconState('failed'),25000);
+    if(!sendHost({type:'repairShortcutIcon',access:updateAccess}))iconState('failed');
+  }
   function requestUpdate(event,action,version,current) {
-    if(!(event instanceof MouseEvent) || !event.isTrusted || !panel.contains(event.currentTarget) ||
-       !open || activeTab!=='system' || disposed) return;
+    if(!systemClick(event)) return;
     const phase=action==='check'?'checking':action==='install'?'fetching':'applying';
     updateState({...ui.update,phase});
     if(!sendHost({type:'uiUpdate',action,access:updateAccess,version,current}))updateState({...ui.update,phase:'offline'});
@@ -169,6 +223,7 @@ function mountPrismDock() {
     const changed=activeTab!==id;
     activeTab=id;
     render(true);
+    requestEngineGallery();
     main.scrollTop=0;
     rail.querySelector('.is-active')?.focus({preventScroll:true});
     if (changed && moving()) main.animate([{opacity:.3,translate:'0 5px'},{opacity:1,translate:'0 0'}],
@@ -177,7 +232,7 @@ function mountPrismDock() {
   function render(force=false) {
     if (!open || disposed) return;
     if (config.hiddenTabs.includes(activeTab)) activeTab='system';
-    const current=JSON.stringify([activeTab,config,mode(),de.lang,motion(),ui.busy,ui.filter]);
+    const current=JSON.stringify([activeTab,config,heat.prefs,mode(),de.lang,motion(),ui.busy,ui.filter]);
     if (!force && current===lastRender) return;
     lastRender=current;
     const focus=shadow.activeElement?.dataset.focus;
@@ -190,7 +245,7 @@ function mountPrismDock() {
     const close=action('close',text('关闭','Close'),()=>setOpen(false));
     const name=tabs.find(t=>t[0]===activeTab)[1];
     head.replaceChildren(el('div','dock-head-top',el('h2','dock-title',mark(),'Prism Dock',el('small','',name)),
-      el('div','dock-head-actions',pin,toggle(on,config.enabled,v=>patchConfig({enabled:v})),close)));
+      el('div','dock-head-actions',pin,prismSwitch(on),close)));
     const top=el('div','rail-top-group'), bottom=el('div','rail-bottom-group');
     const visible=tabs.filter(t=>!config.hiddenTabs.includes(t[0]));
     for (const [idx,[id,label]] of tabs.entries()) {
@@ -295,11 +350,12 @@ function mountPrismDock() {
   });
   syncPosition();
   return {
-    apply, updateState, toast, offline:()=>mediaError('offline'),mediaError,
+    apply, updateState, toast, schedulePosition, offline:()=>mediaError('offline'),mediaError,
     synced(media) {
       if (media && ui.busy) {
         clearTimeout(busyTimer);ui.busy=false;
         if (importing) {
+          win.__codexPrismEnginePanel?.disable();
           ui.filter='local';
           mascot.notify('files-changed');
           importing=false;
@@ -309,7 +365,8 @@ function mountPrismDock() {
       if (media || activeTab==='wallpaper') render(true);
     },
     destroy() {
-      clearTimeout(updateTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
+      clearTimeout(updateTimer); clearTimeout(iconTimer); clearTimeout(busyTimer); clearTimeout(toastTimer); cancelAnimationFrame(positionId);
+      visibility.disconnect(); watchedBars.clear();
       observer.disconnect(); titlebar?.removeAttribute('data-codex-prism-titlebar-anchor');
       titlebar?.removeAttribute('data-cp-fixed-title');
       host.remove();

@@ -1,4 +1,4 @@
-/* Codex Prism · GPL-3.0-only · 2026-12-14
+/* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Styles stay scoped to the composer and its two native portals. */
 html[data-codex-prism-enabled="1"] {
   --cp-action-end:color-mix(in oklab,var(--cp-tint) 74%,var(--cp-ink));
@@ -128,10 +128,65 @@ html[data-codex-prism-enabled="1"][data-codex-prism-reduce-codex-motion="1"] #ro
   transition-duration:0s!important;
 }
 
-html[data-codex-prism-enabled="1"] :is([data-cp-context],[data-cp-context-panel]) {
+html[data-codex-prism-enabled="1"] :is([data-cp-context],[data-cp-context-panel],.cp-usage) {
   --cp-load:var(--cp-tint);
-  &[data-cp-context="near"], &[data-cp-context-panel="near"] { --cp-load:light-dark(#914e0d,#f6bb72); }
-  &[data-cp-context="high"], &[data-cp-context-panel="high"] { --cp-load:light-dark(#b32e48,#ff97a3); }
+  &[data-cp-context="near"], &[data-cp-context-panel="near"], &[data-cp-band="near"] { --cp-load:light-dark(#914e0d,#f6bb72); }
+  &[data-cp-context="high"], &[data-cp-context-panel="high"], &[data-cp-band="high"] { --cp-load:light-dark(#b32e48,#ff97a3); }
+}
+html[data-codex-prism-enabled="1"] [data-composer-surface-variant] .cp-usage {
+  display:flex; align-items:center; flex:none; width:max-content; max-width:calc(100% - 12px);
+  box-sizing:border-box; color:var(--cp-ink); border-radius:999px; padding:2px;
+  font:500 12px/19px system-ui,sans-serif; font-variant-numeric:tabular-nums;
+  white-space:nowrap; user-select:none; cursor:default; direction:ltr;
+  background:color-mix(in srgb,var(--cp-ink) 4%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cp-ink) 9%,transparent);
+  /* Above the native composer body (10) and below the caret and rim. */
+  &[data-cp-stats="inline"] { position:absolute; z-index:11; transform:translate(-100%,-50%); }
+  &[data-cp-stats="row"] { position:static; margin:0 auto 8px; flex-wrap:wrap; justify-content:center; border-radius:12px; }
+  & > span { display:inline-flex; align-items:center; gap:4px; padding:0 8px; }
+  & > span > span { color:color-mix(in srgb,currentColor 82%,transparent); }
+  & > span > b { font:inherit; font-weight:620; }
+  & .cp-usage-cache + .cp-usage-speed { position:relative; }
+  & .cp-usage-cache + .cp-usage-speed::before {
+    content:""; position:absolute; left:0; width:1px; height:10px; background:var(--cp-line);
+  }
+  & .cp-usage-speed + .cp-usage-context { margin-left:6px; }
+  & .cp-usage-context {
+    border-radius:999px; color:color-mix(in oklab,var(--cp-load) 74%,var(--cp-ink));
+    background:color-mix(in srgb,var(--cp-load) 9%,transparent);
+  }
+  & .cp-usage-speed > b { min-width:4ch; text-align:right; }
+  & .cp-usage-cache > b { min-width:4.5ch; text-align:center; }
+}
+html[data-codex-prism-enabled="1"] .cp-usage-cache {
+  cursor:help; border-radius:999px;
+  &:is(:hover,:focus-visible,[aria-describedby]) { background:var(--cp-select); }
+  &:focus-visible { outline:2px solid var(--cp-tint); outline-offset:1px; }
+}
+/* A body portal keeps the comparison clear of the scrollable composer. */
+html[data-codex-prism-enabled="1"] #codex-prism-cache-details {
+  position:fixed; z-index:2147483638; box-sizing:border-box; pointer-events:auto;
+  width:min(310px,calc(100vw - 16px)); padding:14px 16px 16px; border-radius:15px;
+  background:var(--cp-float); color:var(--cp-ink); box-shadow:var(--cp-float-shadow);
+  font:500 12px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums;
+  text-align:start; direction:ltr; -webkit-app-region:no-drag;
+  &::before { content:""; position:absolute; inset:auto 0 -9px; height:10px; }
+  &[data-side="bottom"]::before { inset:-9px 0 auto; }
+  & .cp-cache-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px; }
+  & .cp-cache-heading strong { font-size:13px; font-weight:650; }
+  & .cp-cache-heading span { font-size:11px; opacity:.72; }
+  & .cp-cache-line {
+    display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 8px; margin-top:12px;
+    --cp-meter:color-mix(in srgb,var(--cp-ink) 50%,transparent);
+  }
+  & .cp-cache-line[data-current] {
+    --cp-meter:var(--cp-tint);
+    & strong { color:color-mix(in oklab,var(--cp-tint) 70%,var(--cp-ink)); }
+  }
+  & .cp-cache-line strong { font-size:13px; font-weight:650; }
+  & .cp-cache-tokens { margin-left:auto; opacity:.85; overflow-wrap:anywhere; }
+  & .cp-cache-track { flex:0 0 100%; height:4px; border-radius:4px; background:var(--cp-line); }
+  & .cp-cache-track i { display:block; height:100%; border-radius:inherit; background:var(--cp-meter); }
 }
 html[data-codex-prism-enabled="1"] [data-cp-context] {
   color:var(--cp-load)!important; border-radius:50%; transition:box-shadow var(--cp-fly) ease;
@@ -139,6 +194,12 @@ html[data-codex-prism-enabled="1"] [data-cp-context] {
   & svg circle { stroke:currentColor!important; }
   & svg circle[stroke-dasharray] { opacity:1; transition:stroke-dashoffset var(--cp-fly) ease; }
 }
+/* Preserve native geometry for tooltip placement without an invisible hit target. */
+html[data-codex-prism-enabled="1"] [data-cp-context][data-cp-context-source="prism"] {
+  visibility:hidden!important;
+  &, & * { pointer-events:none!important; }
+}
+html[data-codex-prism-enabled="1"] .cp-usage-context { cursor:help; }
 html[data-codex-prism-enabled="1"] [role="tooltip"][data-cp-context-panel] {
   background:var(--cp-float)!important; color:var(--cp-ink)!important;
   box-shadow:var(--cp-float-shadow)!important; border-radius:14px!important;
@@ -241,4 +302,75 @@ html[data-codex-prism-enabled="1"] [data-cp-context-panel] { backdrop-filter:non
     & [data-active="true"] > [data-model-picker-list],
     & [data-active="true"] > [data-model-picker-power-slider] {animation:cp-choice-in 110ms ease-out backwards;}
   }
+}
+
+/* Centered home pages reserve a fixed first row. Share the extra height
+   above and below the native composer only while the calendar is present. */
+#root [data-anchor-first-row]:has(#codex-prism-heatmap) {
+  --home-composer-space-above:calc(50% - var(--home-composer-initial-height,98px) / 2 - clamp(40px,50vh - 248px,88px))!important;
+}
+/* The other home layout aligns its footer to the bottom of the window. */
+@media (min-height:705px) {
+  #root [class~="group/home-composer-layout"]:not([data-anchor-first-row]):has(#codex-prism-heatmap) {
+    padding-block-end:min(24px,100vh - 704px);
+  }
+}
+/* A normal-flow home card. No backdrop filters, animations or input overlays. */
+#codex-prism-heatmap {
+  --hm-muted:color-mix(in srgb,var(--cp-ink) 69%,var(--cp-card));
+  --hm-gap:3px;
+  --hm-size:clamp(8px,1.45cqi,11px);
+  box-sizing:border-box; width:min(100%,736px); min-width:0; flex:none;
+  margin:0 auto 32px; padding:16px 18px 12px; container-type:inline-size;
+  background:linear-gradient(118deg,color-mix(in srgb,var(--cp-tint) 5%,transparent),transparent 54%),color-mix(in srgb,var(--cp-card) 93%,transparent);
+  border:1px solid var(--cp-line); border-radius:var(--cp-radius);
+  color:var(--cp-ink); box-shadow:0 3px 15px -11px var(--cp-shade);
+  font-family:inherit; font-size:12px; line-height:1.4;
+  font-variant-numeric:tabular-nums; text-align:start; pointer-events:auto;
+  -webkit-app-region:no-drag; direction:ltr; isolation:isolate;
+  & * {box-sizing:border-box}
+  & .cp-heat-head,& .cp-heat-foot,& .cp-heat-chart,& .cp-heat-key,& .cp-heat-ranges {display:flex;align-items:center}
+  & .cp-heat-head {gap:clamp(14px,5cqi,40px);flex-wrap:wrap;row-gap:9px}
+  & .cp-heat-metric {display:grid;gap:2px;color:var(--hm-muted);font-size:11px}
+  & .cp-heat-metric strong {color:var(--cp-ink);font-size:18px;line-height:22px;font-weight:600;letter-spacing:-.025em}
+  & .cp-heat-metric:first-child strong {color:color-mix(in srgb,var(--cp-tint) 76%,var(--cp-ink));font-size:21px}
+  & .cp-heat-ranges {margin-inline-start:auto;background:var(--cp-hover);border-radius:9px;gap:2px;padding:3px}
+  & .cp-heat-ranges button {
+    border:0; padding:4px 10px; font:inherit; font-size:11px; font-weight:500;
+    color:var(--hm-muted); background:none; border-radius:6px; cursor:pointer; white-space:nowrap;
+  }
+  & .cp-heat-ranges button:hover {background:var(--cp-hover);color:var(--cp-ink)}
+  & .cp-heat-ranges button[aria-pressed=true] {background:var(--cp-card);color:var(--cp-ink);box-shadow:0 1px 3px var(--cp-shade)}
+  & .cp-heat-chart {align-items:end;gap:6px;margin-top:12px}
+  & .cp-heat-scroll {flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+  & .cp-heat-canvas {min-width:528px;padding:2px}
+  & .cp-heat-grid,& .cp-heat-months {display:grid;gap:var(--hm-gap);grid-template-columns:repeat(53,minmax(0,1fr))}
+  & .cp-heat-labels,& .cp-heat-grid {display:grid;grid-template-rows:repeat(7,var(--hm-size));gap:var(--hm-gap);grid-auto-flow:column}
+  & .cp-heat-labels,& .cp-heat-months {color:var(--hm-muted);font-size:10px;white-space:nowrap}
+  & .cp-heat-labels {text-align:center;margin-bottom:2px;line-height:var(--hm-size);font-size:9px}
+  & .cp-heat-months {margin-bottom:5px;line-height:12px}
+  & [data-level] {background:color-mix(in srgb,var(--cp-ink) 9%,transparent);border-radius:2.5px}
+  & [data-level=off] {opacity:.34}
+  & [data-level="1"] {background:color-mix(in srgb,var(--cp-tint) 27%,var(--cp-card))}
+  & [data-level="2"] {background:color-mix(in srgb,var(--cp-tint) 49%,var(--cp-card))}
+  & [data-level="3"] {background:color-mix(in srgb,var(--cp-tint) 74%,var(--cp-card))}
+  & [data-level="4"] {background:var(--cp-tint)}
+  & [aria-current=date] {box-shadow:0 0 0 1px var(--cp-card),0 0 0 2px var(--cp-tint)}
+  & [data-day]:is(:hover,:focus-visible),& button:focus-visible {opacity:1;outline:1px solid var(--cp-ink);outline-offset:1px}
+  & .cp-heat-foot {justify-content:space-between;gap:4px;flex-wrap:wrap;margin-top:9px;color:var(--hm-muted);font-size:11px}
+  & .cp-heat-key {gap:3px;font-size:10px}
+  & .cp-heat-key i {width:9px;height:9px;display:inline-block}
+  & output {color:var(--hm-muted);font:inherit}
+}
+@media (max-height:660px) {
+  #codex-prism-heatmap {--hm-size:7px;--hm-gap:2px;padding-block:10px 8px}
+  #codex-prism-heatmap .cp-heat-chart {margin-top:6px}
+  #codex-prism-heatmap .cp-heat-foot {margin-top:5px}
+}
+@container (max-width:430px) {
+  #codex-prism-heatmap .cp-heat-scroll {mask-image:linear-gradient(90deg,transparent,#000 14px)}
+  #codex-prism-heatmap .cp-heat-ranges {width:100%}
+  #codex-prism-heatmap .cp-heat-ranges button {flex:1}
+  #codex-prism-heatmap .cp-heat-key {display:none}
+  #codex-prism-heatmap .cp-heat-head {justify-content:space-between}
 }

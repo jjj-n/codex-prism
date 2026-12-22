@@ -2,7 +2,8 @@
  * Codex Prism — Windows Silent Entrypoints, Start Menu Shortcut & Scheduled Task Manager
  * Licensed under GPL-3.0-only
  */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,29 +22,23 @@ function getStartMenuShortcutPath() {
   return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Codex (Prism).lnk');
 }
 
-function resolveCodexIconLocation(installLocation) {
-  if (!installLocation) return '';
-  const candidates = [
-    path.join(installLocation, 'app', 'resources', 'app.ico'),
-    path.join(installLocation, 'app', 'ChatGPT.exe'),
-    path.join(installLocation, 'Assets', 'Square44x44Logo.png'),
-  ];
-  for (const c of candidates) {
-    if (c.endsWith('.ico') || c.endsWith('.exe')) {
-      if (fs.existsSync(c)) return c;
-    }
-  }
-  return '';
+const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const shortcutScript = path.join(__dirname, 'win-shortcut.ps1');
+const runAsync = promisify(execFile);
+const shortcutOptions = { encoding:'utf8', timeout:20000, windowsHide:true };
+
+function shortcutArgs(homeDir, mode) {
+  return ['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',shortcutScript,'-Mode',mode,
+    '-DataRoot',getPaths(homeDir).root,'-ShortcutPath',getStartMenuShortcutPath()];
+}
+
+// No file names, paths or command strings from the renderer.
+export async function repairShortcutIcon(homeDir = os.homedir()) {
+  const {stdout} = await runAsync(psExe, shortcutArgs(homeDir,'Repair'), shortcutOptions);
+  return stdout.trim();
 }
 
 function runPowerShellInline(scriptText, timeoutMs = 12000) {
-  const psExe = path.join(
-    process.env.SystemRoot || 'C:\\Windows',
-    'System32',
-    'WindowsPowerShell',
-    'v1.0',
-    'powershell.exe'
-  );
   return execFileSync(psExe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', scriptText], {
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -51,12 +46,29 @@ function runPowerShellInline(scriptText, timeoutMs = 12000) {
   });
 }
 
-function buildLaunchPs1Content(nodeExe, cliPath) {
+export function buildLaunchPs1Content(nodeExe, cliPath) {
   return `param([switch]$NoWait)
 $ErrorActionPreference = 'Stop'
 $nodeExe = '${nodeExe.replace(/'/g, "''")}'
 $cliPath = '${cliPath.replace(/'/g, "''")}'
-& $nodeExe $cliPath launch | Out-Null
+$result = & $nodeExe $cliPath launch | Out-String
+if ($NoWait -or $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$launch = $result | ConvertFrom-Json
+if ($launch.ok -eq $true -and $launch.action -ceq 'focused_bare') {
+  # Only the interactive Prism shortcut offers a retry. Never wait for a process to exit.
+  $message = 'Prism cannot connect yet. If Codex is starting, give it a moment. If Prism is still missing, finish your work, quit Codex from the system tray, then choose Retry to open it with local debugging. Cancel to keep using Codex as is.'
+  if ((Get-UICulture).TwoLetterISOLanguageName -eq 'zh') {
+    $message = 'Prism 暂时无法连接。如果 Codex 正在启动，请稍候。若仍未恢复，请先完成工作，从系统托盘退出 Codex，再选“重试”以启用本地调试并重开。选“取消”可保持现状。'
+  }
+  # Retry/Cancel, information icon, default Cancel, above normal windows.
+  $buttons = 0x05 -bor 0x40 -bor 0x100 -bor 0x1000
+  $retry = 4
+  $choice = (New-Object -ComObject WScript.Shell).Popup($message, 120, 'Codex Prism', $buttons)
+  if ($choice -eq $retry) {
+    & $nodeExe $cliPath launch | Out-Null
+    exit $LASTEXITCODE
+  }
+}
 `;
 }
 
@@ -80,14 +92,6 @@ export function installEntrypoints(homeDir = os.homedir()) {
   const launchPs1 = path.join(paths.root, 'LaunchCodexPrism.ps1');
   atomicWriteFileSync(launchPs1, '\uFEFF'+buildLaunchPs1Content(nodeExe, BIN_CLI));
 
-  const psExe = path.join(
-    process.env.SystemRoot || 'C:\\Windows',
-    'System32',
-    'WindowsPowerShell',
-    'v1.0',
-    'powershell.exe'
-  );
-
   // Silent VBS for Start Menu shortcut (launches Codex with CDP + ensures daemon runs)
   const launchCmd = `"${psExe}" -NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${launchPs1}"`;
   atomicWriteFileSync(paths.launcherVbs, buildVbsRunner(launchCmd));
@@ -101,19 +105,9 @@ export function installEntrypoints(homeDir = os.homedir()) {
 
   // Create Start Menu shortcut: Codex (Prism).lnk
   const shortcutPath = getStartMenuShortcutPath();
-  const iconLoc = resolveCodexIconLocation(pkg.installLocation);
+  const iconStatus = execFileSync(psExe, [...shortcutArgs(homeDir,'Install'),
+    '-PackageRoot',pkg.installLocation], shortcutOptions).trim();
   const wscriptExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
-  const createShortcutPs = `
-$ws = New-Object -ComObject WScript.Shell
-$sc = $ws.CreateShortcut('${shortcutPath.replace(/'/g, "''")}')
-$sc.TargetPath = '${wscriptExe.replace(/'/g, "''")}'
-$sc.Arguments = '//B //NoLogo "${paths.launcherVbs.replace(/'/g, "''")}"'
-$sc.WorkingDirectory = '${paths.root.replace(/'/g, "''")}'
-$sc.Description = 'OpenAI Codex with Codex Prism (GPL-3.0)'
-${iconLoc ? `$sc.IconLocation = '${iconLoc.replace(/'/g, "''")},0'` : ''}
-$sc.Save()
-`;
-  runPowerShellInline(createShortcutPs);
 
   // Register user-level logon autostart: try user-scoped Scheduled Task first, fall back to HKCU Run
   let scheduledTaskRegistered = false;
@@ -142,6 +136,7 @@ Register-ScheduledTask -TaskName '${TASK_NAME}' -Action $action -Trigger $trigge
 
   return {
     shortcutPath,
+    iconStatus,
     launcherVbs: paths.launcherVbs,
     daemonVbs: paths.daemonVbs,
     officialCmd: paths.officialCmd,
@@ -189,6 +184,7 @@ export function uninstallEntrypoints({ purge = false } = {}, homeDir = os.homedi
     paths.stopFlagFile,
     paths.logFile,
     path.join(paths.root,'ui-update.json'),
+    path.join(paths.root,'CodexPrism.ico'),
   ];
   for (const f of runtimeFiles) {
     if (fs.existsSync(f)) {

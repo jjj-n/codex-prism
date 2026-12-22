@@ -1,6 +1,7 @@
-/* Renderer coordinator · Codex Prism · GPL-3.0-only · 2026-12-14 */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
+/* Renderer coordinator · Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18 */
 let config = initial, disposed = false, dock, effects, mascot, caret, paper, colors, styleEl;
-let thumbs = Object.create(null);
+let thumbs = Object.create(null), heat;
 const lifetime = new AbortController();
 const reducedQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
 const listen = (target, event, fn, options = {}) =>
@@ -17,6 +18,9 @@ const motion = () => config.enabled && !reducedQuery.matches && de.dataset.reduc
 const moving = () => ['smooth', 'ultra'].includes(motion());
 const text = (zh, en) => (config.language === 'auto' ? de.lang || navigator.language : config.language).startsWith('zh') ? zh : en;
 const composerSel = '[data-composer-surface-variant]';
+const titlebarSel = 'header[data-app-shell-titlebar="true"]';
+// Both the caret and the rim follow sidebar width changes, including 26.1212.
+const layoutSel = '[data-app-shell-main-pane],[data-app-shell-left-panel-appearance],[data-app-shell-workspace-row] > aside:has([data-sidebar-navigation-root])';
 const editorSel = composerSel + ' :is(.ProseMirror, [contenteditable="true"], textarea)';
 const styleVar = (name, value) => de.style.setProperty('--codex-prism-' + name, value);
 
@@ -32,6 +36,28 @@ function sendHost(payload) {
 function viewPreferences() {
   const key='codex-prism:view-v1';
   const legacy=!Object.hasOwn(initial.mascot,'winterPets');
+  // Keep 0.2.x rollback independent of the 0.2.0 appearance migration.
+  // Persist only display choices. Usage samples never leave the renderer.
+  const usageKey='codex-prism:usage-v1';
+  // All hosts through 0.3.6 filter this field. Keep the independent choice
+  // separate so a rollback can still update the original three switches.
+  const ringKey='codex-prism:ring-v1';
+  const oldRing=!Object.hasOwn(initial,'hideNativeRing');
+  function readRing(){
+    try{
+      const value=win.localStorage.getItem(ringKey);
+      if(value==='1' || value==='0')return value==='1';
+    }catch{}
+    return null;
+  }
+  let pendingRing=readRing();
+  function clearRing(){
+    pendingRing=null;
+    try{win.localStorage.removeItem(ringKey);}catch{}
+  }
+  const switches=['contextCapsule','cacheHitRate','outputTps'];
+  const usageKeys=[...switches,'cacheScope'];
+  const oldUsage=!Object.hasOwn(initial,'cacheScope');
   const topKeys=['dotBackground','immersiveTitle','titleStyle'];
   const petKeys=['customTeam','lineup','winter','winterPets','snow'];
   const pick=(obj,keys)=>Object.fromEntries(keys.map(k=>[k,obj[k]]));
@@ -50,10 +76,30 @@ function viewPreferences() {
       return select(obj);
     } catch { return null; }
   }
-  let saved=read(), host=initial;
+  function readSwitches() {
+    try {
+      const raw=win.localStorage.getItem(usageKey);
+      if(!raw || raw.length>160)return null;
+      const data=JSON.parse(raw);
+      if(switches.every(k=>typeof data?.[k]==='boolean'))return {
+        ...pick(data,switches),cacheScope:data.cacheScope==='request'?'request':'session'
+      };
+    } catch {}
+    return null;
+  }
+  function clearSwitches(){
+    pending=null;
+    try { win.localStorage.removeItem(usageKey); } catch {}
+  }
+  let saved=read(), pending=readSwitches(), host=initial;
+  const usage=()=>pending || {
+    contextCapsule:host.contextCapsule!==false,cacheHitRate:host.cacheHitRate!==false,
+    outputTps:host.outputTps!==false,cacheScope:host.cacheScope==='request'?'request':'session'
+  };
   const merge=(cfg,view)=>({...cfg,...view,mascot:{...cfg.mascot,...view.mascot}});
   function receive(next) {
     host=next;
+    next={...next,...usage(),hideNativeRing:pendingRing??(!oldRing && host.hideNativeRing===true)};
     if(saved)return merge(next,saved);
     if(!legacy)return next;
     return merge(next,{dotBackground:true,immersiveTitle:true,titleStyle:'veil',
@@ -64,16 +110,42 @@ function viewPreferences() {
     try { win.localStorage.removeItem(key); } catch {}
   }
   function reset() {
-    if(sendHost({type:'resetConfig'}))clear();
+    if(sendHost({type:'resetConfig'})){
+      win.__codexPrismEnginePanel?.disable();
+      clear();clearSwitches();clearRing();
+      if(heat.prefs.enabled)heat.change({enabled:false,show:true,range:'all'});
+    }
     else dock.offline();
   }
   function save(patch) {
+    if(oldRing && Object.hasOwn(patch,'hideNativeRing')){
+      pendingRing=config.hideNativeRing;
+      try {win.localStorage.setItem(ringKey,pendingRing?'1':'0');}
+      catch {dock.toast(text('仅在当前窗口生效','Changes apply to this window only.'));}
+      patch={...patch};
+      delete patch.hideNativeRing;
+      if(!Object.keys(patch).length)return;
+    }
+    if(oldUsage && usageKeys.some(k=>Object.hasOwn(patch,k))){
+      pending=pick(config,usageKeys);
+      try {win.localStorage.setItem(usageKey,JSON.stringify(pending));}
+      catch {dock.toast(text('仅在当前窗口生效','Changes apply to this window only.'));}
+      patch={...patch};
+      for(const k of usageKeys)delete patch[k];
+      if(!Object.keys(patch).length)return;
+    }
+    const migrate=!oldUsage && pending;
+    if(migrate)patch={...patch,...pick(config,usageKeys)};
+    const migrateRing=!oldRing && pendingRing!==null;
+    if(migrateRing)patch={...patch,hideNativeRing:config.hideNativeRing};
     if(!legacy){
       // After installing the full build, carry over the hot UI choices on
       // the first explicit save. No writes during startup or host sync.
       const out=saved ? merge(patch,select(config)) : patch;
       if(!sendHost({type:'patchConfig',patch:out}))return dock.offline();
       if(saved)clear();
+      if(migrate)clearSwitches();
+      if(migrateRing)clearRing();
       return;
     }
     const out={...patch,mascot:{...patch.mascot}};
@@ -90,13 +162,27 @@ function viewPreferences() {
     if(Object.keys(out).length && !sendHost({type:'patchConfig',patch:out}))dock.offline();
   }
   listen(win,'storage',event=>{
+    if(event.key===ringKey && !disposed){
+      if(!oldRing && (pendingRing===null || event.newValue!==null))return;
+      pendingRing=readRing();
+      config={...config,hideNativeRing:pendingRing??(!oldRing && host.hideNativeRing===true)};
+      applyAll();
+      return;
+    }
+    if(event.key===usageKey && !disposed){
+      if(!oldUsage && (!pending || event.newValue!==null))return;
+      pending=readSwitches();
+      config={...config,...usage()};
+      applyAll();
+      return;
+    }
     if(event.key!==key || disposed)return;
     if(!legacy){
       // A sibling can reset or migrate first. The daemon broadcast and
       // the storage event arrive independently, in either order.
       if(!saved || event.newValue!==null)return;
       saved=null;
-      config=host;
+      config={...host,...usage(),hideNativeRing:config.hideNativeRing};
     }else{
       saved=read();
       // Do not undo ordinary settings changed since the last host sync.
@@ -148,7 +234,7 @@ function dispose() {
   if (disposed) return;
   disposed = true;
   lifetime.abort();
-  for (const object of [dock, effects, mascot, caret, colors, paper]) {
+  for (const object of [dock, effects, heat, mascot, caret, colors, paper]) {
     try { object?.destroy(); } catch (error) { console.warn('Prism cleanup', error.name); }
   }
   styleEl?.remove();
@@ -175,6 +261,7 @@ function boot() {
     colors = mountWallpaperColors();
     caret = mountSmoothCaret();
     mascot = mountMascotCompanion();
+    heat = mountTokenCalendar();
     effects = mountConversation();
     dock = mountPrismDock();
     const hostChanges = new MutationObserver(() => excluded() ? dispose() : applyAll());
@@ -185,8 +272,9 @@ function boot() {
     styleChanges.observe(doc.head, { childList: true });
     lifetime.signal.addEventListener('abort', () => { hostChanges.disconnect(); styleChanges.disconnect(); });
     listen(reducedQuery, 'change', applyAll);
-    win.__codexPrismApplyHostState = (next, includesMedia) => {
+    win.__codexPrismApplyHostState = (next, includesMedia, engineSupport=false) => {
       if (disposed || !next) return false;
+      dock.engineSupport=engineSupport===true;
       const { _revision, _thumbs, ...settings } = next;
       if (_thumbs) thumbs = _thumbs;
       config = preferences.receive(settings);

@@ -1,5 +1,6 @@
 /* Obsidian Prism © 2026 RMvdesi · GPL-3.0-only · RMvdesi/obsidian-prism @ 7a8f205
- * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings. */
+ * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings.
+ * 2026-12-18: restore reclaimed pet canvases before focus on desktop switches. */
 const mascotRig = (function (G) {
   'use strict';
 
@@ -1277,7 +1278,7 @@ const mascotRig = (function (G) {
     let tickIdx = 0;
     let disposed = false;
     // Unlike parking, idle rest retains the last rendered frame and backing stores.
-    let parked = false, resting = false, restTimer = 0;
+    let parked = false, resting = false, scrolling = false, restTimer = 0;
     let vramReclaimed = false;
     const isHostDetached = () => !!(hostEl?.isConnected === false);
     const isVramSleepState = () => Boolean(disposed || parked || isDocHidden() || isHostSleeping() || isHostDetached());
@@ -3765,7 +3766,7 @@ const mascotRig = (function (G) {
     const faceToward = (from, to) => (!from || !to || to.x >= from.x ? 'right' : 'left');
 
     const isQS = (now = nowMs()) => dozing && !stageBusy() && !hasDozeTransition(now) && dAt > 0 && now - dAt >= qMs;
-    const isHbPaused = (now = nowMs()) => (resting && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
+    const isHbPaused = (now = nowMs()) => (scrolling && !inTrans()) || (resting && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
     const onHeartbeat = () => {
       if (disposed) return;
       const now = nowMs();
@@ -4137,7 +4138,11 @@ const mascotRig = (function (G) {
         for (const a of activeMainActors()) if (!a.dragging && !a.seq) startClip(a, 'squash', 240);
       },
     };
-    const syncVis = () => { syncHeartbeat(); if (isVramSleepState()) reclaimStageVram(); else if (!isWindowBlurred()) renderAllFrames(); };
+    const syncVis = () => {
+      syncHeartbeat(); // Also frees the backing stores during sleep.
+      // Visibility can recover before focus when switching virtual desktops.
+      if (!isVramSleepState() && (vramReclaimed || !isWindowBlurred())) renderAllFrames();
+    };
     const handleNotify = (event, payload) => {
       if (disposed) return;
       const fn = hasOwn(NOTIFY, event) ? NOTIFY[event] : null;
@@ -4154,7 +4159,13 @@ const mascotRig = (function (G) {
     };
     const onApproach = () => { if (yieldMode !== 'peek' && !sbYield && (dozing || nowMs() - lastActivityAt >= 1000)) markActivity(); };
     regEvs(hostEl, [['pointerenter', onApproach, { passive: true }], ['pointermove', onApproach, { passive: true }]]);
-    const onSbPointer = (evt) => { if (!disposed) setSbYield(isPtOverScrollBottom(evt?.clientX, evt?.clientY)); };
+    const onSbPointer = (evt) => {
+      // A sidebar hit cannot be the conversation's scroll-to-bottom button.
+      if (scrolling && evt.type==='pointermove' && !sbYield && !hostEl.contains(evt.target) &&
+          !evt.target?.closest?.('[data-scroll-to-bottom],[data-thread-scroll-to-bottom]')) return;
+      if (!disposed) setSbYield(!evt.target?.closest?.('[data-sidebar-navigation-root],[data-app-action-sidebar-scroll]') &&
+        isPtOverScrollBottom(evt.clientX, evt.clientY));
+    };
     const clearSbYield = () => { if (!disposed) setSbYield(false); };
     regEvs(doc, [['pointermove', onSbPointer, { passive: true }], ['pointerdown', onSbPointer, { passive: true }], ['pointerleave', clearSbYield, { passive: true }]]);
     regEvs(win, [['blur', clearSbYield, { passive: true }]]);
@@ -4170,9 +4181,7 @@ const mascotRig = (function (G) {
       } else if (returned && habitatPreview === 'auto' && !isVramSleepState()) {
         rotateHabitatOnReturn();
       }
-      syncHeartbeat();
-      // Visibility may recover before focus on virtual desktop switches.
-      if (!isVramSleepState() && vramReclaimed) renderAllFrames();
+      syncVis();
     };
     regEvs(doc, [['visibilitychange', onVisibilityChange]]);
     const mountOntoStack = (riderId, holderId) => {
@@ -4509,6 +4518,12 @@ const mascotRig = (function (G) {
         };
       },
       getDebugState() { const snap = this.getLayoutSnapshot(); return { ...snap, habitat: { ...snap.habitat, preview: habitatPreview } }; },
+      // Leave drag physics, sleep deadlines and the current canvas intact.
+      scrollHold(on) {
+        if (disposed || scrolling === on) return;
+        scrolling = on;
+        syncHeartbeat();
+      },
       rest(on) {
         if (disposed || resting === on) return;
         resting = on;

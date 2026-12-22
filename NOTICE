@@ -1,5 +1,5 @@
 Codex Prism — Optical UI, Wallpaper Studio & Pixel Companions for OpenAI Codex Desktop
-Derivative / Port Notice (Modified: 2026-12-14 by XiGuaOhh)
+Derivative / Port Notice (Modified: 2026-12-21 by XiGuaOhh)
 Original Upstream Work: Obsidian Prism (https://github.com/RMvdesi/obsidian-prism)
 Copyright (C) 2026 RMvdesi
 
@@ -12,6 +12,41 @@ Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`) adapted cleanly for
 OpenAI Codex Desktop (Windows MSIX / Electron) starting on 2026-12-14.
 
 Notice of Modification (GPL-3.0 Section 5(a)):
+  - 2026-12-21 (v0.4.2) Paired application menu colors and adjusted smooth caret geometry for CSS zoom.
+  - 2026-12-21 (v0.4.1) Corrected usage bar and cache popup positioning under CSS zoom.
+  - 2026-12-21 (v0.4.0) Integrated Linux support by Coooood147 (#16) and
+    continued to the next dialog helper after early startup failures.
+  - 2026-12-21 Preserved Linux login preferences on reinstall, added fallback
+    restart dialogs and supported native absolute paths in catalog checks.
+  - 2026-12-21 (v0.3.11) Adjusted usage layout, typing work and scene playback.
+  - 2026-12-21 (v0.3.10) Added optional Wallpaper Engine support on Windows,
+    local video playback, scene capture, audio controls and bounded WebM buffering.
+  - 2026-12-20 Added native Linux desktop launch, XDG entries, local
+    listener ownership checks, feathered Linux wallpaper and transcript
+    edges, and Linux test coverage.
+  - 2026-12-20 (v0.3.9) Integrated renderer improvements by wmy5555
+    (PR #13) and opt-in Windows update recovery by Ghost1827 (PR #14).
+  - 2026-12-19 (v0.3.8) Fixed smooth caret height in single-line composers.
+  - 2026-12-18 (v0.3.7) Incorporated LHN-xiao-hai-tun's usage capsule
+    improvements (PR #10), scoped readings by conversation and host,
+    and added an independent native ring preference.
+  - 2026-12-18 (v0.3.6) Codex Prism adapted the smooth caret to the
+    empty editor line and restored pet canvases before window focus.
+    Added an opt-in local usage heatmap, draft-aware task feedback,
+    Windows junction handling and manual shortcut recovery.
+  - 2026-12-18 (v0.3.4 and v0.3.5) Revised task feedback, elapsed time
+    and per-conversation state across windows and cached pages.
+  - 2026-12-16 (v0.3.3) Added local shortcut icon preservation and repair.
+  - 2026-12-15 (v0.3.2): Separated new chat character ripples
+    from video pauses and clarified switch descriptions across the Dock.
+  - 2026-12-15 (v0.3.1): Revised scroll scheduling, companion
+    animation and layout updates for the sidebar and conversation.
+  - 2026-12-15 (v0.3.0): Added a conversation usage capsule,
+    independent display controls and compatibility with earlier UI hosts.
+  - 2026-12-15 (v0.2.3): Revised sidebar rendering, companion wake placement,
+    pinned Dock tracking, update handling and layout diagnostics.
+  - 2026-12-15 (v0.2.2): Updated sidebar glass, thread highlighting, optical
+    effects, pinned Dock alignment and layout diagnostics for Codex 26.1212.
   - Ported and re-implemented runtime selectors, CSS variable mappings, CDP
     discovery, and Windows Store MSIX launcher orchestration for OpenAI Codex
     Desktop (`app://-/index.html` and `app://-/detached-window.html`).

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {execFileSync} from 'node:child_process';
 import { isEligibleCodexTarget } from '../src/cdp/target-filter.mjs';
 import { createDefaultConfig, normalizeConfig } from '../src/config/schema.mjs';
 import { clearWallpaper, readConfig, saveWallpaperBuffer, updateConfigPatch } from '../src/config/store.mjs';
@@ -133,4 +134,19 @@ test('only pinned public codes and wallpaper assets pass the media check', t => 
 test('privacy and GPL-3.0 compliance gate passes cleanly', () => {
   const res = runPrivacyAndLicenseGate();
   assert.equal(res.ok, true, `Gate errors: ${res.errors.join('; ')}`);
+});
+
+test('gate CLI checks the tree even through a directory junction', t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'prism-gate-'));
+  const link=path.join(tmp,'checkout');
+  t.after(()=>{
+    if(fs.existsSync(link))fs.unlinkSync(link);
+    fs.rmdirSync(tmp);
+  });
+  fs.symlinkSync(path.resolve(import.meta.dirname,'..'),link,'junction');
+  const result=execFileSync(process.execPath,[path.join(link,'src/tools/privacy-gate.mjs')],{encoding:'utf8'});
+  assert.ok(result.trim(),'gate returned success without checking the tree');
+  const report=JSON.parse(result);
+  assert.equal(report.ok,true);
+  assert.ok(report.checkedFiles>0);
 });

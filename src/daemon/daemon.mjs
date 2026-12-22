@@ -1,9 +1,13 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Windows update recovery by Ghost1827 (#14). */
 /**
  * Codex Prism — Background Daemon
  * Watches Codex DevToolsActivePort, attaches to main/detached windows, handles live config/wallpaper sync,
  * and cleans up cleanly on stop/uninstall.
  * Licensed under GPL-3.0-only
  */
+import { createEngine } from './wallpaper-engine/service.mjs';
+import { recovery } from './update-recovery.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,6 +34,7 @@ import {
   writeRuntimeState,
 } from '../config/store.mjs';
 import { discoverActiveCodexEndpoint, probeCodexPackage } from '../platform/codex-env.mjs';
+import { repairShortcutIcon } from '../platform/win-launcher.mjs';
 import { activeMediaKey, selectWallpaperFile, transferWallpaper } from './wallpaper-media.mjs';
 import { compileRuntimeBundle, UPDATE_ACCESS, UI_INSTANCE } from '../runtime/bundle-compiler.mjs';
 import { createUpdater } from '../updates/service.mjs';
@@ -97,6 +102,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
 
   let stopping = false;
   const sessions = new Map(); // targetId -> { session, pushedRevision, pushedMediaKey }
+  const engine = createEngine(paths.root);
   const uploads = new WeakMap();
   let lastEndpoint = '', lastBundle, lastState = '', stateTime = 0;
   function report(state) {
@@ -105,15 +111,29 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     writeRuntimeState(state,homeDir);
     lastState=value;stateTime=Date.now();
   }
+  // A missing capability on old services selects the portable tool in the same UI.
+  let iconRepair=process.platform === 'linux' ? 'unsupported' : 'ready';
   function showUpdate(entry,state,restore=false){
-    return entry.session.evaluate('window.__codexPrismUpdateState?.('+JSON.stringify(state)+','+restore+')')
+    return entry.session.evaluate('window.__codexPrismUpdateState?.('+JSON.stringify({...state,iconRepair})+','+restore+')')
       .catch(()=>{});
   }
-  const updater=createUpdater({homeDir,notify(state,restore){
+  function notify(state,restore){
     for(const entry of sessions.values()) if(entry.ready && !entry.session.closed) {
       showUpdate(entry,state,entry===restore && !!entry.reopen);
     }
-  }});
+  }
+  const updater=createUpdater({homeDir,notify});
+  async function repairIcon(){
+    if(iconRepair==='busy' || iconRepair==='unsupported')return;
+    iconRepair='busy';
+    notify(updater.state());
+    try {
+      const result=await repairShortcutIcon(homeDir);
+      iconRepair=['repaired','current','custom','missing','foreign','unavailable'].includes(result)?result:'failed';
+    } catch { iconRepair='failed'; }
+    if(!stopping)notify(updater.state());
+  }
+  const recover = recovery(msg => appendLog(msg, homeDir));
   let lastBareCheckAt = 0;
   let bareCodexRunning = false;
   let configRev = '';
@@ -151,7 +171,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     const payloadCfg = { ...cfg, _revision: rev };
     if (forceMedia || entry.libraryKey !== libraryKey) payloadCfg._thumbs = readPreviews(cfg.wallpaper, homeDir);
     const applied=await session.evaluate(
-      `window.__codexPrismApplyHostState && window.__codexPrismApplyHostState(${JSON.stringify(payloadCfg)}, ${JSON.stringify(needMedia)})`,
+      `window.__codexPrismApplyHostState && window.__codexPrismApplyHostState(${JSON.stringify(payloadCfg)}, ${JSON.stringify(needMedia)}, ${process.platform==='win32' && entry.mainWindow===true})`,
       { awaitPromise: true, timeoutMs: 15000 }
     );
     if(applied!==true)throw Error('Renderer did not accept Prism state');
@@ -180,9 +200,12 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     }
     const type = String(msg?.type || '');
     if (!entry.ready || entry.session.closed || stopping) return;
-    if (type==='uiUpdate') {
+    if(type==='engineGallery' && entry.mainWindow) return void engine.open(entry);
+    if (type==='enginePreferences') return engine.save(entry,msg);
+    if (type==='uiUpdate' || type==='repairShortcutIcon') {
       if(!stopping && !entry.attaching && !entry.session.closed && msg.access===UPDATE_ACCESS) {
-        updater.command(entry,msg).catch(()=>{});
+        if(type==='repairShortcutIcon')void repairIcon();
+        else updater.command(entry,msg).catch(()=>{});
       }
       return;
     }
@@ -301,6 +324,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
   async function cleanupAndExit(reason) {
     if (stopping) return;
     stopping = true;
+    await engine.stop();
     appendLog(`Daemon stopping (${reason})`, homeDir);
     for (const entry of sessions.values()) {
       try {
@@ -351,8 +375,10 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       }
     }
     let bundleVersion=lastBundle.version;
-    let endpoint = await discoverActiveCodexEndpoint({verifyProcessOwner:false});
-    if(endpoint.reachable && (endpoint.port+endpoint.wsPath!==lastEndpoint || !sessions.size)) {
+    // Linux can check /proc directly before contacting even a stale port.
+    const verifyProcessOwner = process.platform === 'linux';
+    let endpoint = await discoverActiveCodexEndpoint({verifyProcessOwner});
+    if(!verifyProcessOwner && endpoint.reachable && (endpoint.port+endpoint.wsPath!==lastEndpoint || !sessions.size)) {
       endpoint = await discoverActiveCodexEndpoint({verifyProcessOwner:true});
     }
     const identity=endpoint.reachable?endpoint.port+endpoint.wsPath:'';
@@ -372,6 +398,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
         try {
           const info = await probeCodexPackage({ force: true });
           bareCodexRunning = Boolean(info?.bareCodexRunning);
+          recover(info);
         } catch {
           bareCodexRunning = false;
         }
@@ -386,6 +413,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
         bareCodexRunning,
       });
     } else {
+      recover({ ok: true });
       bareCodexRunning = false;
       try {
         const pages = await listEligiblePages(endpoint.port);
@@ -402,6 +430,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
               session.onBinding(payload=>handleBindingPayload(entry,payload));
               sessions.set(page.id,entry);
             }
+            entry.mainWindow=new URL(page.url).pathname==='/index.html';
             const live=await entry.session.evaluate(WINDOW_STATUS,{timeoutMs:3000});
             if(live==='skip' || live==='pending'){
               entry.ready=false;
@@ -415,6 +444,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
             }
             entry.ready=true;
             ready.push(entry);
+            if (entry.mainWindow && cfg.enabled && cfg.wallpaper.enabled) engine.attach(entry);
           } catch(err){
             complete=false;
             entry?.session.close();

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
 /* Obsidian Prism © 2026 RMvdesi · GPL-3.0-only · RMvdesi/obsidian-prism @ 7a8f205
  * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings. */
 // Obsidian Prism — 300Hz GPU Canvas Prism Rim Module (prism-rim-canvas.js)
@@ -448,7 +449,7 @@ const rimCore = (function (root) {
         if (trk) nextO = mkEntry(trk, oRect, oE?.box === trk ? oE : null, 0, 999);
         pruneObs(szOffs, obsSet, ro, (el) => nextObs.has(el));
         const layNext = new Set(), addLay = (c) => { if (c && !dis(c) && !nextObs.has(c)) layNext.add(c); };
-        for (const c of T(() => qsa(LAY_SEL)) || []) addLay(c);
+        for (const c of T(() => qsa(layoutSel)) || []) addLay(c);
         for (const b of nextObs) { addLay(T(() => b.closest?.('[data-app-shell-main-pane]'))); addLay(T(() => b.closest?.('[data-app-shell-active-page]'))); addLay(b.parentElement); }
         for (const c of layNext) addObs(c, laySzOffs, layObsSet, bus, ro, onResize);
         pruneObs(laySzOffs, layObsSet, ro, (el) => layNext.has(el));
@@ -502,8 +503,7 @@ const rimCore = (function (root) {
     };
     const schedRaf = () => { if (!raf && !isSuspended?.() && isFn(G.requestAnimationFrame)) raf = requestAnimationFrame(flushPtr); };
     const clrRaf = () => { if (raf) { isFn(G.cancelAnimationFrame) && cancelAnimationFrame(raf); raf = 0; } };
-    const SB_SPLIT = '[data-app-shell-left-panel-appearance]', LAY_SEL = SB_SPLIT + ',[data-app-shell-main-pane]';
-    const SB_SEL = 'aside,' + SB_SPLIT + ',[data-sidebar-navigation-root],#codex-prism-dock-host';
+    const SB_SEL = 'aside,[data-app-shell-left-panel-appearance],[data-sidebar-navigation-root],#codex-prism-dock-host';
     let sbT = null, sbR = false, sbAt = 0;
     const inSb = (t, now) => (t && t === sbT && now - sbAt < 120) ? sbR : (sbT = t || null, sbAt = now, sbR = !!T(() => t?.closest?.(SB_SEL)));
     const farRect = (e, d, px0 = ptr.x, py0 = ptr.y) => { const r = e?.rect; return !!(r && !dis(e.box) && (r.width < 4 || r.height < 4 || px0 < r.left - d || px0 > r.right + d || py0 < r.top - d || py0 > r.bottom + d)); };
@@ -562,8 +562,16 @@ const rimCore = (function (root) {
     const offOrHide = () => (isH() ? (hidRim(), 1) : !isRimOn() ? (gM(() => { prOrp(0); offRim(); }), 1) : 0);
     const invalidateMetrics = () => { rstD(1); rstBr(); readWpSpec(); if (!dead()) gM(() => { prOrp(); if (isH()) hidRim(); else if (!isRimOn()) offRim(); else wake(); }); };
     const mountMissing = () => { let n = 0; const mainBox=getActiveBox?.(); for (const b of (mainBox?[mainBox,...spOn]:qsa(`[${PB}="1"]`))) if (!dis(b) && ga(b, CV_A) !== '1') { ensureCv(b); n = 1; } return n; };
-    const mountNewBoxes = () => { rstD(1); if (!dead() && !offOrHide()) gM(() => { prOrp(0); mountMissing(); if (!isWB() && !dragOff() && (ptrIn() || hasLitRim())) { drawAt = 0; schedRaf(); } }); };
-    const rescanNow = () => { rstD(1); clrSb(); readWpSpec(); if (!dead() && !offOrHide()) { const now = pNow(); rfBox(now, ptrIn()); rectAt = ptrIn() ? now : 0; wake(); } };
+    const rescanNow = () => {
+      rstD(1); clrSb(); readWpSpec();
+      if (dead() || offOrHide()) return;
+      const now = pNow(), inside = ptrIn();
+      // rfBox mounts missing canvases and reconciles observers. Keep that
+      // geometry for the next paint, including the final clear on pointerleave.
+      rfBox(now, inside);
+      rectAt = inside ? now : 0;
+      if (!isWB() && !dragOff() && (inside || hasLitRim())) { drawAt = 0; schedRaf(); }
+    };
     const markDirty = (deferRaf) => { pD = true; rectAt = 0; clrSb(); rstBr(); rstP(); if (dead()) return; if (deferRaf && raf) { clrRaf(); schedRaf(); } syncSp(0); gM(() => { prOrp(0); if (!isRimOn()) return offRim(); if (!deferRaf && canDraw() && mountMissing()) { rectAt = drawAt = 0; schedRaf(); } }); };
     const teardown = () => {
       clrRaf(); emitComp(null); bindEv('removeEventListener'); shrinkRims(1); trkCvs.clear(); clrSb(); rectAt = 0;
@@ -573,7 +581,7 @@ const rimCore = (function (root) {
       const d = getDoc(); if (d) { qsa(CV_S).forEach?.((n) => n.remove?.()); qsa(`[${CV_A}]`).forEach?.((e) => ra(e, CV_A)); }
       pB = []; oE = wpSpec = null; wpSig = ''; wpPend = 0; rstP();
     };
-    return { onPointerMove, cancelPendingRaf: clrRaf, pauseForOverlay: () => { if (!dead() && isWB()) offRim(); }, teardown, markDirty, invalidateMetrics, invalidateGeometry, mountNewBoxes, rescanNow, refreshWpSpec: onWpVars, getLastPointerPos: () => ptr };
+    return { onPointerMove, cancelPendingRaf: clrRaf, pauseForOverlay: () => { if (!dead() && isWB()) offRim(); }, teardown, markDirty, invalidateMetrics, invalidateGeometry, rescanNow, refreshWpSpec: onWpVars, getLastPointerPos: () => ptr };
   }
   return { createPrismRimCanvasController };
 })(window);

@@ -1,3 +1,8 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.2. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
 /* Codex Prism · GPL-3.0-only · desktop renderer regressions.
  * Run with npm run test:renderer. Only this optional suite uses playwright-core.
  * It creates an isolated browser context, never connects to a Codex session. */
@@ -7,14 +12,22 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
+import { BASE_VERSION, UI_PARTS, compileRuntimeBundle } from '../src/runtime/bundle-compiler.mjs';
 import { SPECTRUM } from '../src/config/spectrum.mjs';
 import { transferWallpaper } from '../src/daemon/wallpaper-media.mjs';
 import { normalizeConfig } from '../src/config/schema.mjs';
+import { inspectPrismLayout } from '../src/tools/probe-codex-compat.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
+const previous = process.env.PRISM_PREVIOUS_DIR;
+const previousCompiler = previous ? await import(pathToFileURL(path.join(previous,'src/runtime/bundle-compiler.mjs')).href) : null;
+const uiSources = () => Object.fromEntries(UI_PARTS.map(name =>
+  [name,fs.readFileSync(new URL('../src/runtime/'+name,import.meta.url),'utf8')]));
 const launch = process.env.PRISM_BROWSER_PATH
-  ? { executablePath:process.env.PRISM_BROWSER_PATH } : { channel:'msedge' };
+  ? { executablePath:process.env.PRISM_BROWSER_PATH } : { channel:process.platform === 'linux' ? 'chrome' : 'msedge' };
+// The 60 fps video test needs hardware compositing on Linux. With software
+// rendering the player can legitimately skip its high-rate presentation path.
+if (process.platform === 'linux' && process.env.DISPLAY) launch.args = ['--enable-gpu', '--use-angle=gl'];
 let browser;
 before(async () => { browser = await chromium.launch({ ...launch, headless:true }); });
 after(async () => { await browser?.close(); });
@@ -49,13 +62,13 @@ const html = `<!doctype html><html data-theme="dark" lang="zh-CN"><style>
     </div></div></div>
   </div></main></div></div></html>`;
 
-async function fixture(t, settings={}) {
+async function fixture(t, settings={}, markup=html, compile=compileRuntimeBundle) {
   const page = await browser.newPage({viewport:{width:1920,height:1032}});
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   t.after(async () => { await page.close(); assert.deepEqual(errors,[]); });
-  await page.setContent(html);
-  const { script } = compileRuntimeBundle({ motionLevel:'ultra', mascot:{enabled:false}, ...settings });
+  await page.setContent(markup);
+  const { script } = compile({ motionLevel:'ultra', mascot:{enabled:false}, ...settings });
   await page.evaluate(source => {
     window.__codexPrismHostCall = () => {};
     // Supply a synthetic renderer location to the unmodified production script.
@@ -89,6 +102,10 @@ test('System shows local support codes only on request and leaves starring to Gi
   assert.equal(await code.getAttribute('src'),null);
   await open.press('Enter');
   assert.equal(await open.getAttribute('aria-expanded'),'true');
+  // A fractional Y translation during the tab transition rounds opposite
+  // edges differently in Chromium. Measure the final layout at rest.
+  await page.locator('.dock-main').evaluate(main=>Promise.allSettled(
+    main.getAnimations().map(animation=>animation.finished)));
   for (const [method,w,h] of [['微信赞赏',1037,1037],['支付宝',1080,1620],['微信赞赏',1037,1037]]) {
     const option=page.getByRole('button',{name:method,exact:true});
     await option.press('Space');
@@ -109,6 +126,7 @@ test('System shows local support codes only on request and leaves starring to Gi
   assert.equal(await code.getAttribute('src'),null);
   assert.deepEqual(requests,[]);
 });
+
 
 test('Prism Spectrum goes from an offline poster to the actual looping MP4 and back to a landscape',async t=>{
   const page=await fixture(t,{language:'zh-CN',dockWidth:380});
@@ -191,7 +209,195 @@ test('Prism Spectrum falls back to a muted native loop when the stream cannot op
   await page.waitForSelector('html[data-codex-prism-tint="1"]');
 });
 
+// 26.1212 dropped the appearance attribute and can retain an earlier page
+// before the current one. The row resizes in flow, the header is viewport-fixed.
+const workspace = `<!doctype html><html data-theme="dark"><style>
+  *{box-sizing:border-box}body{margin:0}
+  [data-app-shell-workspace-row]{display:flex;height:calc(100vh - 36px);margin-top:36px}
+  #sidebar{position:relative;width:260px;flex:none;transition:width 300ms}
+  [data-sidebar-navigation-root]{height:100%}
+  main{flex:1}
+  header{position:fixed;inset:36px 0 auto 260px;height:46px}
+  header button{position:absolute;right:15px;top:9px;width:28px;height:28px}
+</style><div id="root"><div data-app-shell-frame data-app-shell-sidebar-open="true">
+  <div data-app-shell-workspace-row>
+    <aside id="sidebar"><div><div data-sidebar-navigation-root data-sidebar-flat="true"><nav></nav></div></div></aside>
+    <section data-app-shell-active-page="false" hidden><header data-app-shell-titlebar="true"></header></section>
+    <main data-app-shell-main-surface data-app-shell-active-page="true">
+      <header data-app-shell-titlebar="true"><button>+</button></header>
+      <aside id="other"><div data-sidebar-navigation-root></div></aside>
+    </main>
+  </div>
+</div></div></html>`;
+
 const transparent = 'rgba(0, 0, 0, 0)';
+test('26.1212 sidebar paints once, honors optical settings and leaves other panes alone',async t=>{
+  const cfg={themeMode:'dark',darkPalette:'obsidian',reduceCodexMotion:true,mascot:{enabled:false},
+    wallpaper:{enabled:true,scene:'aurora',panelAlpha:56}};
+  const page=await fixture(t,cfg,workspace);
+  const paint=(sel='#sidebar')=>page.locator(sel).evaluate(node=>{
+    const s=getComputedStyle(node);
+    const layer=getComputedStyle(node,'::before');
+    const paint=layer.content==='""'?layer:s;
+    return [paint.backgroundColor,paint.backdropFilter,s.transitionDuration,paint.backgroundImage!=='none'];
+  });
+  await page.waitForSelector('html[data-codex-prism-wallpaper="1"]');
+  const glass=await paint();
+  assert.match(glass[0],/0\.56\)$/);
+  assert.deepEqual(glass.slice(1),['blur(18px) saturate(1.18)','0s',false]);
+  assert.deepEqual((await paint('#other')).slice(0,2),[transparent,'none']);
+  await hostPatch(page,{...cfg,performanceMode:true,reduceCodexMotion:false});
+  assert.deepEqual(await paint(),[glass[0],'none','0.3s',false]);
+  await hostPatch(page,{...cfg,themeMode:'light'});
+  assert.notEqual((await paint())[0],glass[0]);
+  await hostPatch(page,{...cfg,wallpaper:{enabled:false}});
+  assert.deepEqual(await paint(),[transparent,'none','0s',true]);
+  await hostPatch(page,cfg);
+  // A legacy wrapper inside the aside already paints the panel.
+  await page.locator('#sidebar > div').evaluate(n=>n.setAttribute('data-app-shell-left-panel-appearance',''));
+  assert.deepEqual((await paint()).slice(0,2),[transparent,'none']);
+  assert.deepEqual((await paint('#sidebar > div')).slice(0,2),glass.slice(0,2));
+  await page.locator('#sidebar > div').evaluate(n=>n.removeAttribute('data-app-shell-left-panel-appearance'));
+  await hostPatch(page,{...cfg,enabled:false});
+  assert.deepEqual(await paint(),[transparent,'none','0.3s',false]);
+});
+
+// Desktop rows delegate hit testing to the title and action buttons. The
+// native browser-only hover rule doesn't paint these rows in Electron.
+async function threadRows(t) {
+  const markup=workspace.replace('<html data-theme','<html data-codex-window-type="electron" data-theme')
+    .replace('<nav></nav>',`<style>
+      #sidebar .sidebar-item{position:relative;isolation:isolate;pointer-events:none;display:flex;
+        margin:1px 18px 0 8px;height:30px;padding:5px 8px;border-radius:10px}
+      #sidebar button{pointer-events:auto}
+      .thread-title{flex:1}
+      .thread-title::before{content:"";position:absolute;inset:0;z-index:-1}
+      .actions{visibility:hidden}
+      .sidebar-item:hover .actions{visibility:visible}
+      [data-codex-window-type="browser"] .sidebar-item:hover{background-color:rgb(30,40,50)}
+    </style><nav>${['A','B'].map(title=>`<div class="sidebar-item" data-app-action-sidebar-thread-row
+      data-app-action-sidebar-thread-selected="false"><button class="thread-title">${title}</button>
+      <button class="actions" aria-haspopup="menu">…</button></div>`).join('')}</nav>`);
+  const page=await fixture(t,{themeMode:'dark',reduceCodexMotion:true},markup);
+  page.setDefaultTimeout(3000);
+  return page;
+}
+
+test('sidebar thread hover paints the whole row and preserves action hit targets and exceptions',async t=>{
+  const page=await threadRows(t);
+  const row=page.locator('#sidebar .sidebar-item').first();
+  const bg=()=>row.evaluate(n=>getComputedStyle(n).backgroundColor);
+  assert.equal(await bg(),transparent);
+  await row.locator('.thread-title').hover();
+  const hover=await bg();
+  assert.match(hover,/0\.08\)$/);
+  await row.locator('.actions').click();
+  assert.equal(await bg(),hover);
+  assert.equal((await row.boundingBox()).height,30);
+  for(const attr of ['aria-disabled','data-file-drop-active']) {
+    await row.evaluate((n,k)=>n.setAttribute(k,'true'),attr);
+    assert.equal(await bg(),transparent);
+    await row.evaluate((n,k)=>n.removeAttribute(k),attr);
+  }
+  await row.locator('.actions').evaluate(n=>n.setAttribute('aria-expanded','true'));
+  assert.equal(await bg(),transparent);
+  await row.locator('.actions').evaluate(n=>n.removeAttribute('aria-expanded'));
+  await page.mouse.move(500,400);
+  assert.equal(await bg(),transparent);
+  await hostPatch(page,{themeMode:'light',lightPreset:'crystal'});
+  await row.locator('.thread-title').hover();
+  assert.match(await bg(),/0\.08\)$/);
+  assert.notEqual(await bg(),hover);
+  await hostPatch(page,{themeMode:'dark',darkPalette:'host',motionLevel:'off'});
+  assert.equal(await bg(),transparent);
+  await hostPatch(page,{themeMode:'dark',motionLevel:'off'});
+  await page.locator('html').evaluate(n=>n.dataset.codexWindowType='browser');
+  assert.equal(await bg(),'rgb(30, 40, 50)');
+});
+
+test('sidebar selections keep the same gradient and stripe with either marker, even on hover',async t=>{
+  const page=await threadRows(t);
+  const row=page.locator('#sidebar .sidebar-item').last();
+  const paint=()=>row.evaluate(n=>{
+    const s=getComputedStyle(n),bar=getComputedStyle(n,'::before');
+    return [s.backgroundColor,s.backgroundImage,s.boxShadow,bar.content,bar.width,bar.pointerEvents];
+  });
+  await row.evaluate(n=>n.setAttribute('aria-current','page'));
+  const selected=await paint();
+  assert.match(selected[1],/linear-gradient/);
+  assert.deepEqual(selected.slice(3),['""','2px','none']);
+  await row.locator('.thread-title').hover();
+  assert.deepEqual(await paint(),selected);
+  await row.evaluate(n=>n.dataset.appActionSidebarThreadSelected='true');
+  assert.deepEqual(await paint(),selected);
+  await row.evaluate(n=>n.removeAttribute('aria-current'));
+  assert.deepEqual(await paint(),selected);
+  await page.mouse.move(500,400);
+  assert.deepEqual(await paint(),selected);
+  await row.evaluate(n=>n.dataset.appActionSidebarThreadSelected='false');
+  assert.deepEqual((await paint()).slice(0,4),[transparent,'none','none','none']);
+});
+
+test('26.1212 pinned dock follows the visible header across cached pages and resizes',async t=>{
+  const page=await fixture(t,{keepOpen:true,dockWidth:424,motionLevel:'off'},workspace);
+  page.setDefaultTimeout(3000);
+  await page.setViewportSize({width:1082,height:744});
+  await page.keyboard.press('Alt+Shift+p');
+  const check=async (tag,end)=>{
+    await page.waitForFunction(([tag,end])=>{
+      const right=selector=>Math.round(document.querySelector(selector).getBoundingClientRect().right);
+      return right('[data-app-shell-workspace-row]')===end && right(tag+' header')===end;
+    },[tag,end]);
+    assert.equal(await page.locator('[hidden] [data-cp-fixed-title]').count(),0);
+  };
+  await check('main',680);
+  await page.locator('#root main header button').click({trial:true});
+  await page.evaluate(()=>{
+    for(const el of document.querySelectorAll('[data-app-shell-active-page]')){
+      el.hidden=!el.hidden;
+      el.dataset.appShellActivePage=String(!el.hidden);
+    }
+  });
+  await check('section',680);
+  await page.setViewportSize({width:940,height:744});
+  await check('section',940);
+  await page.setViewportSize({width:1380,height:744});
+  await check('section',956);
+  await page.keyboard.press('Alt+Shift+p');
+  await check('section',1380);
+  assert.equal(await page.locator('[data-cp-fixed-title]').count(),0);
+});
+
+test('26.1212 pinned dock picks up a replacement header after a route gap',async t=>{
+  const page=await fixture(t,{keepOpen:true,dockWidth:424,motionLevel:'off'},workspace);
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('#root main header').evaluate(h=>h.remove());
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+  await page.locator('#root main').evaluate(m=>m.insertAdjacentHTML('afterbegin','<header data-app-shell-titlebar="true"></header>'));
+  await page.waitForSelector('#root main header[data-cp-fixed-title]',{timeout:2000});
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await page.locator('[data-cp-fixed-title],[data-codex-prism-titlebar-anchor]').count(),0);
+});
+
+test('26.1212 probe distinguishes layout failures from intentional opt-outs',async t=>{
+  const cfg={keepOpen:true,motionLevel:'off',wallpaper:{enabled:true,scene:'aurora'}};
+  const page=await fixture(t,cfg,workspace);
+  await page.keyboard.press('Alt+Shift+p');
+  await page.waitForSelector('html[data-codex-prism-docked="1"] main header[data-cp-fixed-title]');
+  const inspect=()=>page.evaluate(inspectPrismLayout);
+  assert.deepEqual(await inspect(),{sidebar:'workspace',sidebarBlur:true,visibleTitlebars:1,issues:[]});
+  await page.addStyleTag({content:'#root #sidebar, #root #sidebar::before{backdrop-filter:none!important}'});
+  await page.locator('#root main header').evaluate(h=>h.style.setProperty('right','0px','important'));
+  assert.deepEqual((await inspect()).issues,['sidebarBlur','titlebarOverlap']);
+  await page.keyboard.press('Alt+Shift+p');
+  await hostPatch(page,{...cfg,performanceMode:true});
+  assert.deepEqual((await inspect()).issues,[]);
+  await page.locator('#sidebar nav').evaluate(el=>el.parentElement.removeAttribute('data-sidebar-navigation-root'));
+  assert.deepEqual((await inspect()).issues,['sidebarSurface']);
+  await page.locator('#sidebar').evaluate(el=>el.hidden=true);
+  assert.deepEqual((await inspect()).issues,[]);
+});
+
 test('wallpaper shows through the backing and the conversation, then restores the shell',async t => {
   const page = await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
   await page.locator('.cp-wp-media').evaluate(img=>img.decode());
@@ -228,6 +434,153 @@ test('wallpaper shows through the backing and the conversation, then restores th
     const delta=sample.reduce((sum,channel,k)=>sum+Math.abs(channel-plain[i][k]),0);
     assert.ok(delta>10,'no scene behind sample '+i);
   });
+});
+
+test('Linux wallpaper feathers the menu, clipped transcript, sidebar and footer without masking controls',async t=>{
+  const markup=`<!doctype html><html data-codex-os="linux" data-theme="light"><style>
+    body{margin:0}
+    [data-app-shell-frame]{position:relative;height:100vh}
+    .h-toolbar-sm{display:flex;position:relative;z-index:40;height:36px;app-region:drag}
+    button{color:var(--color-text-tertiary);app-region:no-drag}
+    button:disabled{opacity:.4}
+    [data-app-shell-workspace-row]{position:relative;isolation:isolate;display:flex;height:calc(100% - 36px)}
+    aside{position:relative;width:260px}
+    [data-app-shell-sidebar-open="false"] aside{display:none}
+    main{position:relative;flex:1;isolation:isolate;overflow:hidden;border-top-left-radius:12px}
+    [data-app-shell-main-pane]{position:absolute;inset:46px 0 0;overflow:hidden}
+    [data-app-shell-fade]{position:absolute;inset:0 0 auto;height:40px;pointer-events:none}
+    .host-footer{position:absolute;inset:auto 0 0;height:114px}
+    [data-app-action-timeline-scroll]{height:100%;overflow:auto}
+  </style><div id="root"><div data-app-shell-frame data-app-shell-application-menu-bar="true" data-app-shell-sidebar-open="true">
+    <div class="h-toolbar-sm"><button disabled>›</button><div role="menubar"><button>File</button></div></div>
+    <div data-app-shell-workspace-row>
+      <aside><nav data-sidebar-navigation-root></nav></aside>
+      <main data-app-shell-main-surface><div data-app-shell-main-pane>
+        <div data-app-shell-fade></div><div data-app-shell-focus-area><div data-app-action-timeline-scroll>
+          <div class="host-footer"><div data-thread-scroll-footer><button>Send</button></div></div>
+        </div></div>
+      </div></main><header data-app-shell-titlebar="true"></header>
+    </div>
+  </div></div></html>`;
+  const cfg={themeMode:'light',motionLevel:'off',reduceCodexMotion:false,intensity:0,mascot:{enabled:false},
+    wallpaper:{enabled:true,scene:'aurora',panelAlpha:0,convOverlay:0,dim:0}};
+  const page=await fixture(t,cfg,markup);
+  await page.setViewportSize({width:900,height:520});
+  await page.waitForSelector('html[data-codex-prism-wallpaper="1"]');
+  await page.mouse.move(700,300);
+  // Sharp stripes make both a one-pixel cutoff and a missing blur measurable.
+  await page.addStyleTag({content:`
+    #codex-prism-wallpaper-layer{background:repeating-conic-gradient(black 0 25%,white 0 50%) 0 0/6px 6px}
+    #codex-prism-wallpaper-layer>*{visibility:hidden}
+  `});
+  const profile=async()=>page.evaluate(async png=>{
+    const img=new Image();
+    img.src='data:image/png;base64,'+png;
+    await img.decode();
+    const ctx=Object.assign(document.createElement('canvas'),{width:img.width,height:img.height}).getContext('2d');
+    ctx.drawImage(img,0,0);
+    const pixels=ctx.getImageData(0,0,img.width,img.height).data;
+    const contrast=(x,y,dx,dy)=>{
+      const at=(x,y)=>pixels[4*(y*img.width+x)];
+      return Math.abs(at(x,y)-at(x+dx,y+dy));
+    };
+    const column=Array.from({length:img.height},(_,y)=>contrast(601,y,3,0));
+    const row=y=>Array.from({length:img.width},(_,x)=>contrast(x,y,0,3));
+    const step=a=>Math.max(...a.slice(1).map((v,i)=>Math.abs(v-a[i])));
+    return {vertical:step(column),sidebar:step(row(271)),footer:step(row(481)),
+      top:column[82],bottom:column[481],center:column[271],left:row(271)[100],right:row(481)[899]};
+  },(await page.screenshot()).toString('base64'));
+  const check=async()=>{
+    const p=await profile();
+    assert.ok(Math.max(p.vertical,p.sidebar,p.footer)<25,JSON.stringify(p));
+    assert.ok(p.center>220 && p.right>170 && p.top<25 && p.bottom<25,JSON.stringify(p));
+    return p;
+  };
+  assert.ok((await check()).left<25);
+  const style=(selector,property,pseudo)=>page.locator(selector).evaluate(
+    (node,[key,k])=>getComputedStyle(node,k)[key],[property,pseudo]);
+  assert.equal(await style('[data-app-action-timeline-scroll]','maskImage'),'none');
+  assert.equal(await style('#root main','pointerEvents','::after'),'none');
+  assert.equal(await style('.h-toolbar-sm','webkitAppRegion'),'drag');
+  assert.equal(await style('[role=menubar] button','webkitAppRegion'),'no-drag');
+  assert.equal(await style('[role=menubar]','opacity'),'0.96');
+  assert.equal(await style('#root button:disabled','opacity'),'0.4');
+  assert.equal(await style('#root main','borderTopLeftRadius'),'12px');
+  await page.locator('#root aside').evaluate(n=>n.setAttribute('data-app-shell-left-panel-appearance',''));
+  assert.equal((await page.evaluate(inspectPrismLayout)).sidebarBlur,true);
+  assert.equal(await style('#root aside','maskImage'),'none');
+  assert.ok((await check()).left<25);
+  await page.locator('[data-app-shell-frame]').evaluate(n=>n.dataset.appShellSidebarOpen='false');
+  for(const titleStyle of ['clear','mist']){
+    await hostPatch(page,{...cfg,titleStyle});
+    assert.ok((await check()).left>220);
+  }
+  assert.equal(await style('#root main','borderTopLeftRadius'),'0px');
+  assert.match(await style('[data-app-shell-frame]','backdropFilter','::before'),/blur/);
+  await hostPatch(page,{...cfg,titleStyle:'mist',performanceMode:true});
+  assert.equal(await style('[data-app-shell-frame]','backdropFilter','::before'),'none');
+  assert.equal(await style('#root main','backdropFilter','::after'),'none');
+  assert.equal(await style('.host-footer','backdropFilter','::before'),'none');
+  await hostPatch(page,{...cfg,reduceCodexMotion:true});
+  assert.equal(await style('#root main','backdropFilter','::after'),'none');
+  assert.equal(await style('.host-footer','backdropFilter','::before'),'none');
+});
+
+test('Linux scrolling text fades out before the editor without a full-width wallpaper filter',async t=>{
+  // The desktop editor is an absolute sibling of the long scrolling column.
+  // A static footer over wallpaper alone cannot expose text leaking through it.
+  const markup=html.replace('<html ','<html data-codex-os="linux" ').replace('</style>',`
+    [data-app-action-timeline-scroll]{height:100%;overflow:auto;padding-top:32px;scrollbar-width:none}
+    .column{display:flex;flex-direction:column;overflow:clip;min-height:100%}
+    article{height:5600px;margin-left:84px;width:40px;background:black}
+    .spacer{height:114px}
+    #codex-prism-wallpaper-layer{background:#ffdded!important}
+    #codex-prism-wallpaper-layer>*{visibility:hidden}
+  </style>`).replace('<div class="host-footer">',`
+    <div class="column"><article data-thread-user-message-navigation-content></article><div class="spacer"></div></div>
+    <div class="host-footer">`);
+  const cfg={wallpaper:{enabled:true,scene:'aurora',dim:0,panelAlpha:0,convOverlay:0},
+    themeMode:'light',intensity:0,motionLevel:'off',mascot:{enabled:false},reduceCodexMotion:false};
+  const page=await fixture(t,cfg,markup);
+  page.setDefaultTimeout(4000);
+  await page.setViewportSize({width:1180,height:620});
+  const scroll=page.locator('[data-app-action-timeline-scroll]'),column=page.locator('.column');
+  await page.waitForSelector('[data-cp-thread-fade]');
+  const measure=async top=>{
+    await scroll.evaluate((s,t)=>{s.scrollTop=t;},top);
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    const y=(await page.locator('.host-footer').boundingBox()).y;
+    const png=await page.screenshot({clip:{x:368,y:y-52,width:144,height:52}});
+    const values=await page.evaluate(async src=>{
+      const image=new Image();
+      image.src='data:image/png;base64,'+src;
+      await image.decode();
+      const ctx=document.createElement('canvas').getContext('2d');
+      ctx.drawImage(image,0,0);
+      const channel=x=>Array.from(ctx.getImageData(x,0,1,52).data).filter((_,i)=>i%4===0);
+      const ink=channel(4),paper=channel(132);
+      const step=a=>Math.max(...a.slice(1).map((v,i)=>Math.abs(v-a[i])));
+      return {start:ink[6],mid:ink[32],end:ink[50],textJump:step(ink),paperJump:step(paper)};
+    },png.toString('base64'));
+    assert.ok(values.start<12 && values.mid>60 && values.mid<195 && values.end>228,JSON.stringify(values));
+    assert.ok(values.textJump<22 && values.paperJump<4,JSON.stringify(values));
+  };
+  assert.equal(await page.locator('.host-footer').evaluate(e=>getComputedStyle(e,'::before').content),'none');
+  assert.equal(await column.evaluate(c=>getComputedStyle(c,'::after').pointerEvents),'none');
+  assert.equal(await scroll.evaluate(s=>s.scrollHeight),32+5600+114);
+  await measure(0);
+  await measure(3111);
+  await page.setViewportSize({width:1180,height:544});
+  await page.locator('[data-composer-surface-variant]').evaluate(c=>c.style.minHeight='156px');
+  await page.locator('.spacer').evaluate(c=>c.style.height='172px');
+  await measure(2277);
+  await scroll.evaluate(s=>{s.scrollTop=s.scrollHeight;});
+  await page.locator('.ProseMirror').click();
+  assert.ok(await page.locator('.ProseMirror').evaluate(e=>document.activeElement===e));
+  await hostPatch(page,{...cfg,enabled:false});
+  assert.equal(await column.getAttribute('data-cp-thread-fade'),null);
+  assert.equal(await column.evaluate(c=>getComputedStyle(c).maskImage),'none');
+  assert.equal(await scroll.evaluate(s=>s.scrollHeight),32+5600+172);
 });
 
 test('composer glow has no opaque inset strips across window sizes',async t => {
@@ -502,6 +855,535 @@ test('soft wrapping Chinese text keeps the whole second line visible alongside a
   assert.ok(result.overflow===0 && result.offset>=19 && result.bottom<=.5 && result.height<=14.5,JSON.stringify(result));
 });
 
+async function usageFixture(t,settings={}) {
+  const page=await fixture(t,{language:'zh-CN',intensity:0,liquidGlass:false,motionLevel:'off',...settings});
+  await page.evaluate(()=>{
+    document.querySelector('aside').innerHTML='<div data-app-action-sidebar-thread-id="local:one" data-app-action-sidebar-thread-selected="true" data-app-action-sidebar-thread-host-id="local"></div>';
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.insertAdjacentHTML('beforeend',`<div data-composer-body style="position:relative;z-index:10;display:flex;align-items:center;justify-content:space-between;height:36px">
+       <div data-composer-leading-controls><button style="width:98px">Attach</button></div>
+       <div data-composer-trailing-controls style="display:flex;gap:6px;align-items:center">
+       <span id="ring" aria-label="上下文用量：63%" style="width:16px;height:16px"><svg width="16" height="16"><circle cx="8" cy="8" r="6" stroke-dasharray="15 4"/></svg></span>
+       <button data-selected-reasoning-effort style="width:110px">Model</button><button id="send">Send</button>
+       </div></div>`);
+    window.report=({id='one',key='a',total=100,input=1000,cached=760,sessionInput=input,sessionCached=cached,
+      contextWindow=0,lastTotal=0,
+      origin=location.origin,hostId='local',method='thread/tokenUsage/updated',source=true}={})=>{
+      const data={type:'mcp-notification',method,hostId,params:{threadId:id,turnId:key,
+        tokenUsage:{total:{outputTokens:total,inputTokens:sessionInput,cachedInputTokens:sessionCached},
+          last:{inputTokens:input,cachedInputTokens:cached,totalTokens:lastTotal},modelContextWindow:contextWindow}}};
+      window.dispatchEvent(new MessageEvent('message',{source:source?window:null,origin,data}));
+    };
+  });
+  await page.waitForSelector('.cp-usage[data-cp-stats="inline"]',{timeout:2500});
+  return page;
+}
+test('retained usage follows turn identity after wake, even without the sidebar',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3500);
+  const a='aaaaaaaa-1111-1111-1111-111111111111',b='bbbbbbbb-2222-2222-2222-222222222222';
+  const values=()=>page.locator('.cp-usage b').allTextContents();
+  const settled=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())))));
+  const wake=async()=>{
+    for(const value of [true,false]){
+      await page.evaluate(value=>{
+        Object.defineProperty(document,'hidden',{configurable:true,value});
+        document.dispatchEvent(new Event('visibilitychange'));
+      },value);
+      await settled();
+    }
+  };
+  await page.evaluate(key=>{
+    document.querySelector('#ring').remove();
+    const node=document.createElement('article');
+    node.dataset.turnTranscript='';node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    window.tick=1000;
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>window.tick});
+    report({key,total:100,contextWindow:1000,lastTotal:400});
+    window.tick+=1000;report({key,total:160,contextWindow:1000,lastTotal:450});
+  },a);
+  const readings=['76%','60.0','45%'],empty=['—','—','—'];
+  await settled();assert.deepEqual(await values(),readings);
+  await wake();assert.deepEqual(await values(),readings);
+  await page.evaluate(key=>{
+    document.querySelector('article').dataset.contentSearchTurnKey=key;
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two';
+  },b);
+  await settled();assert.deepEqual(await values(),empty);
+  await page.locator('.cp-usage-cache').hover();
+  assert.deepEqual(await page.locator('.cp-cache-line strong').allTextContents(),['—','—']);
+  await page.evaluate(key=>{
+    document.querySelector('aside div').remove();
+    document.querySelector('article').dataset.contentSearchTurnKey=key;
+  },a);
+  await settled();assert.deepEqual(await values(),readings);
+  await wake();assert.deepEqual(await values(),readings);
+  await page.evaluate(key=>report({method:'turn/started',key}),b);
+  await settled();assert.deepEqual(await values(),readings);
+  await page.evaluate(key=>document.querySelector('article').dataset.contentSearchTurnKey=key,b);
+  await settled();assert.deepEqual(await values(),readings);
+  await page.evaluate(key=>report({key,total:40,cached:120,contextWindow:1000,lastTotal:110}),b);
+  await settled();assert.deepEqual(await values(),['12%','60.0','11%']);
+  await page.evaluate(()=>document.querySelector('article').remove());
+  await settled();assert.deepEqual(await values(),empty);
+});
+
+test('retained usage renders in a detached composer with neither a model picker nor a ring',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(2200);
+  await page.evaluate(()=>{
+    document.querySelector('aside').remove();
+    document.querySelector('[data-composer-trailing-controls]').remove();
+    const key='aaaabbbb-1111-2222-3333-444444444444';
+    const turn=document.createElement('article');
+    turn.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(turn);
+    report({key,contextWindow:1000,lastTotal:550});
+  });
+  const target='.cp-usage-context b:text-is("55%")';
+  await page.waitForSelector(target);
+  for(const value of [true,false]){
+    await page.evaluate(value=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    },value);
+    await page.waitForSelector(target,{state:value?'detached':'visible'});
+  }
+});
+
+test('replacing the selected sidebar row invalidates a row-only sample immediately',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(2200);
+  await page.evaluate(()=>{
+    document.querySelector('aside').dataset.sidebarNavigationRoot='';
+    report();
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("76%")');
+  await page.evaluate(()=>{
+    const row=document.querySelector('aside div');
+    const next=row.cloneNode();
+    next.dataset.appActionSidebarThreadId='local:two';
+    row.replaceWith(next);
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("—")');
+});
+
+test('usage reads the active turn once across context, cache, speed and hover details',async t=>{
+  const page=await usageFixture(t);
+  await page.evaluate(()=>{
+    const main=document.querySelector('main');
+    const turns=document.createDocumentFragment();
+    for(let i=0;i<500;i++){
+      const node=document.createElement('div');node.dataset.contentSearchTurnKey='turn'+i;
+      turns.append(node);
+    }
+    turns.lastChild.dataset.contentSearchTurnKey='aaaaaaaa-1111-1111-1111-111111111111';
+    main.append(turns);
+    document.querySelector('#ring').remove();
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{
+    window.usageScans=0;
+    const query=Element.prototype.querySelectorAll;
+    Element.prototype.querySelectorAll=function(sel){
+      if(sel==='[data-content-search-turn-key],[data-turn-transcript][data-turn-id]')window.usageScans++;
+      return query.call(this,sel);
+    };
+    report({key:'aaaaaaaa-1111-1111-1111-111111111111',contextWindow:1000,lastTotal:560});
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='56%',null,{timeout:2500});
+  await page.locator('.cp-usage-cache').hover();
+  await page.locator('.cp-cache-line').first().waitFor({timeout:1500});
+  assert.equal(await page.evaluate(()=>window.usageScans),1);
+});
+
+test('empty short-key reports cannot restore usage from another screen',async t=>{
+  const page=await usageFixture(t);
+  await page.evaluate(()=>{
+    document.querySelector('#ring').remove();
+    const key='aaaaaaaa-1111-1111-1111-111111111111';
+    const node=document.createElement('div');node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    report({key,contextWindow:1000,lastTotal:500});
+  });
+  await page.waitForSelector('.cp-usage-context b:text-is("50%")',{timeout:3000});
+  await page.evaluate(()=>{
+    document.querySelector('[data-content-search-turn-key]').remove();
+    report({key:'x',sessionInput:0,sessionCached:0,input:0,cached:0,total:0});
+  });
+  await page.waitForTimeout(120);
+  assert.deepEqual(await page.locator('.cp-usage b').allTextContents(),['—','—','—']);
+});
+
+test('Usage capsule scopes metrics to the active thread, handles missing counters and samples output over time',async t=>{
+  const page=await usageFixture(t);
+  const values=()=>page.locator('.cp-usage b').allTextContents();
+  assert.deepEqual(await values(),['—','—','63%']);
+  await page.evaluate(()=>{
+    report({id:'other'});report({source:false});report({hostId:'remote'});report({origin:'https://example.invalid'});
+  });
+  await page.waitForTimeout(75);
+  assert.deepEqual(await values(),['—','—','63%']);
+  await page.evaluate(()=>{
+    let delta=0;
+    window.tick=(ms)=>{delta+=ms;};
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>delta});
+    report();tick(1000);report();tick(1000);report({total:184,cached:920});
+    delete performance.now;
+    document.querySelector('#ring').setAttribute('aria-label','Context usage: 93%');
+  });
+  await page.waitForSelector('.cp-usage[data-cp-band="high"]',{timeout:1500});
+  assert.deepEqual(await values(),['92%','42.0','93%']);
+  await page.evaluate(()=>report({key:'b',total:220,cached:0}));
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='0%');
+  assert.deepEqual(await values(),['0%','—','93%']);
+  await page.evaluate(()=>report({key:'c',input:0,cached:500,total:null}));
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>r())));
+  assert.deepEqual(await values(),['—','—','93%']);
+  await page.evaluate(()=>report());
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='76%');
+  await page.evaluate(()=>document.querySelector('aside div').dataset.appActionSidebarThreadSelected='false');
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='—');
+  await page.evaluate(()=>{
+    const key=document.createElement('div');
+    key.dataset.contentSearchTurnKey='detached';
+    document.querySelector('main').prepend(key);
+    report({id:'two',key:'detached',cached:850});
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='85%');
+  await page.evaluate(()=>report({id:'two',key:'detached',method:'turn/started'}));
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>r())));
+  assert.deepEqual(await values(),['85%','—','93%']);
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await page.locator('.cp-usage').count(),0);
+});
+test('Cache scope compares exact request and session inputs, refreshes on hover and keeps the total between turns',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  const cache=page.locator('.cp-usage-cache');
+  const panel=page.locator('#codex-prism-cache-details');
+  const waitRate=value=>page.waitForFunction(v=>document.querySelector('.cp-usage-cache b')?.textContent===v,value);
+  await page.evaluate(()=>report({input:1000,cached:100,sessionInput:20000,sessionCached:18100}));
+  await waitRate('90.5%');
+  await cache.hover();
+  await panel.waitFor({state:'visible'});
+  assert.deepEqual(await panel.locator('.cp-cache-line strong').allTextContents(),['90.5%','10%']);
+  assert.deepEqual(await panel.locator('.cp-cache-tokens').allTextContents(),['18,100 / 20,000','100 / 1,000']);
+  assert.equal(await panel.locator('[data-current] > span:first-child').innerText(),'会话累计');
+  const above=await panel.boundingBox(), target=await cache.boundingBox();
+  assert.ok(above.y>=0 && above.y+above.height<=target.y);
+  await page.evaluate(()=>report({input:2000,cached:200,sessionInput:40000,sessionCached:36200}));
+  await page.waitForFunction(()=>document.querySelector('.cp-cache-tokens')?.textContent==='36,200 / 40,000');
+  await panel.hover();
+  await page.keyboard.press('Escape');
+  await panel.waitFor({state:'detached'});
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=appearance]').click();
+  const picker=page.getByRole('group',{name:'缓存统计范围'});
+  assert.equal(await picker.getByRole('button',{name:'会话累计'}).getAttribute('aria-pressed'),'true');
+  await picker.getByRole('button',{name:'本次请求'}).click();
+  await waitRate('10%');
+  await page.keyboard.press('Alt+Shift+p');
+  await page.setViewportSize({width:690,height:610});
+  await page.waitForSelector('.cp-usage[data-cp-stats="row"]');
+  await cache.focus();
+  await panel.waitFor({state:'visible'});
+  const rect=await panel.boundingBox();
+  assert.ok(rect.x>=0 && rect.x+rect.width<=690 && rect.y>=0 && rect.y+rect.height<=610);
+  assert.ok(rect.y+rect.height<=(await page.locator('[data-selected-reasoning-effort]').boundingBox()).y);
+  assert.equal(await panel.locator('[data-current] > span:first-child').innerText(),'本次请求');
+  await page.evaluate(()=>report({method:'turn/started',key:'next'}));
+  await page.waitForTimeout(75);
+  assert.equal(await cache.locator('b').innerText(),'10%');
+  assert.deepEqual(await panel.locator('.cp-cache-line strong').allTextContents(),['90.5%','10%']);
+  await page.evaluate(()=>report({key:'next',sessionInput:100,sessionCached:200,input:100,cached:0}));
+  await waitRate('0%');
+  assert.deepEqual(await panel.locator('.cp-cache-line strong').allTextContents(),['—','0%']);
+  await page.evaluate(()=>document.querySelector('aside div').dataset.appActionSidebarThreadSelected='false');
+  await panel.waitFor({state:'detached'});
+  await waitRate('—');
+});
+test('Cache scope never substitutes a request for an unavailable session and disposes its tooltip',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>report({sessionInput:null,sessionCached:null}));
+  const cache=page.locator('.cp-usage-cache');
+  await cache.hover();
+  const panel=page.locator('#codex-prism-cache-details');
+  await panel.waitFor({state:'visible'});
+  assert.equal(await cache.locator('b').innerText(),'—');
+  assert.deepEqual(await panel.locator('.cp-cache-line strong').allTextContents(),['—','76%']);
+  await page.mouse.move(1,1);
+  await panel.waitFor({state:'detached'});
+  await cache.hover();
+  await panel.waitFor({state:'visible'});
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await panel.count(),0);
+});
+test('Usage capsule leaves the ring and actions interactive, wraps below narrow controls and honors all switches',async t=>{
+  const page=await usageFixture(t);
+  const assertClear=async()=>{
+    const items=await page.evaluate(()=>{
+      const bar=document.querySelector('.cp-usage').getBoundingClientRect();
+      const box=document.querySelector('[data-composer-surface-variant]').getBoundingClientRect();
+      return [bar.left>=box.left,bar.right<=box.right,bar.bottom<=box.bottom,
+        document.querySelector('.cp-usage').contains(document.elementFromPoint(bar.left+bar.width/2,bar.top+bar.height/2)),
+        ...Array.from(document.querySelectorAll('#ring,[data-composer-leading-controls] button,[data-selected-reasoning-effort],#send'),n=>{
+          const r=n.getBoundingClientRect();
+          return (bar.right<=r.left||bar.left>=r.right||bar.top>=r.bottom||bar.bottom<=r.top) &&
+            n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        })];
+    });
+    assert.deepEqual(items,items.map(()=>true));
+  };
+  await assertClear();
+  await page.setViewportSize({width:690,height:610});
+  await page.waitForSelector('.cp-usage[data-cp-stats="row"]',{timeout:2500});
+  await assertClear();
+  await page.setViewportSize({width:1350,height:780});
+  await page.waitForSelector('.cp-usage[data-cp-stats="inline"]',{timeout:2500});
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=appearance]').click();
+  for(const [label,name] of [['缓存命中率','cache'],['上下文胶囊','context'],['输出速度 · TPS','speed']]){
+    await page.getByRole('switch',{name:label,exact:true}).click();
+    await page.locator('.cp-usage-'+name).waitFor({state:'detached',timeout:1500});
+  }
+  assert.equal(await page.locator('.cp-usage').count(),0);
+  await page.getByRole('switch',{name:'上下文胶囊',exact:true}).click();
+  await page.waitForSelector('.cp-usage-context');
+  assert.deepEqual(await page.locator('.cp-usage b').allTextContents(),['63%']);
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await page.locator('[data-cp-context],.cp-usage').count(),0);
+});
+test('Usage capsule independently hides the native ring, derives context from token reports and keeps last values across turns and deep sleep',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  const values=()=>page.locator('.cp-usage b').allTextContents();
+  const ringStyle=()=>page.evaluate(()=>{
+    const ring=document.querySelector('#ring');
+    return ring?{source:ring.getAttribute('data-cp-context-source'),visibility:getComputedStyle(ring).visibility}:null;
+  });
+  assert.deepEqual(await ringStyle(),{source:null,visibility:'visible'});
+  assert.equal(await page.locator('.cp-usage-context b').innerText(),'63%');
+  const TURN='99999999-9999-9999-9999-999999999999';
+  await page.evaluate(turn=>{
+    const node=document.createElement('div');
+    node.dataset.contentSearchTurnKey=turn;
+    document.querySelector('main').append(node);
+  },TURN);
+
+  // Visibility of the native control and the Prism chip is independent.
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=appearance]').click();
+  const chip=page.getByRole('switch',{name:'上下文胶囊',exact:true});
+  const hide=page.getByRole('switch',{name:'隐藏原生上下文圆环',exact:true});
+  assert.equal(await hide.getAttribute('aria-checked'),'false');
+  await hide.click();
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#ring')).visibility==='hidden');
+  await chip.click();
+  await page.locator('.cp-usage-context').waitFor({state:'detached',timeout:1500});
+  assert.deepEqual(await ringStyle(),{source:'prism',visibility:'hidden'});
+  await hide.click();
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#ring')).visibility==='visible');
+  await chip.click();
+  await page.waitForSelector('.cp-usage-context');
+  assert.deepEqual(await ringStyle(),{source:null,visibility:'visible'});
+  await hide.click();
+  await page.keyboard.press('Alt+Shift+p');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#ring')).visibility==='hidden');
+  const blocked=await page.evaluate(()=>{
+    const ring=document.querySelector('#ring'),r=ring.getBoundingClientRect();
+    window.hovers=[];
+    for(const type of ['pointerover','pointermove','pointerout','pointerleave'])
+      ring.addEventListener(type,()=>hovers.push(type));
+    return !ring.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.equal(blocked,true);
+  await page.mouse.move(1,1);
+  await page.evaluate(()=>hovers.length=0);
+  await page.locator('.cp-usage-context').hover();
+  await page.mouse.move(1,1);
+  assert.deepEqual(await page.evaluate(()=>hovers),['pointerover','pointermove','pointerout','pointerleave']);
+
+  // The context chip is a single flat pill (no fill block cutting through its label) with breathing room from TPS.
+  const style=await page.evaluate(()=>({
+    bg:getComputedStyle(document.querySelector('.cp-usage-context')).backgroundImage,
+    gap:Math.round(document.querySelector('.cp-usage-context').getBoundingClientRect().left-
+      document.querySelector('.cp-usage-speed > span').getBoundingClientRect().right),
+  }));
+  assert.equal(style.bg,'none');
+  assert.ok(style.gap>=12,JSON.stringify(style));
+
+  // Token reports fill all three values; the context chip survives the native ring disappearing.
+  await page.evaluate(()=>{
+    window.__tick=1000;
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>window.__tick});
+    report({key:'99999999-9999-9999-9999-999999999999',total:100,input:400,cached:300,sessionInput:1000,sessionCached:760,contextWindow:1000,lastTotal:400});
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='63%');
+  await page.evaluate(()=>document.querySelector('#ring').remove());
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='40%');
+  assert.deepEqual(await values(),['76%','—','40%']);
+  await page.evaluate(()=>{
+    window.__tick=2000;
+    report({key:'99999999-9999-9999-9999-999999999999',total:160,input:400,cached:300,sessionInput:1000,sessionCached:760,contextWindow:1000,lastTotal:450});
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-speed b')?.textContent==='60.0');
+  assert.deepEqual(await values(),['76%','60.0','45%']);
+
+  // A new turn keeps the last known values instead of flashing back to dashes.
+  await page.evaluate(()=>{
+    const key='88888888-8888-8888-8888-888888888888';
+    report({method:'turn/started',key});
+    document.querySelector('[data-content-search-turn-key]').dataset.contentSearchTurnKey=key;
+  });
+  await page.waitForTimeout(75);
+  assert.deepEqual(await values(),['76%','60.0','45%']);
+
+  // Deep sleep releases the capsule; restoring the window brings the sticky values back.
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.cp-usage').count(),0);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForSelector('.cp-usage',{timeout:3000});
+  await page.waitForTimeout(100);
+  assert.deepEqual(await values(),['76%','60.0','45%']);
+  // The hover details use the same retained values as the pill.
+  await page.locator('.cp-usage-cache').hover();
+  await page.locator('#codex-prism-cache-details').waitFor({state:'visible'});
+  assert.deepEqual(await page.locator('#codex-prism-cache-details .cp-cache-line strong').allTextContents(),['76%','75%']);
+  assert.deepEqual(await page.locator('#codex-prism-cache-details .cp-cache-tokens').allTextContents(),['760 / 1,000','300 / 400']);
+  await page.mouse.move(1,1);
+  await page.locator('#codex-prism-cache-details').waitFor({state:'detached'});
+  await page.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await page.locator('[data-cp-context],.cp-usage').count(),0);
+});
+test('Usage capsule still consumes usage reports when only the context chip is enabled',async t=>{
+  const page=await usageFixture(t,{cacheHitRate:false,outputTps:false});
+  page.setDefaultTimeout(3000);
+  assert.equal(await page.locator('.cp-usage-cache').count(),0);
+  assert.equal(await page.locator('.cp-usage-speed').count(),0);
+  assert.equal(await page.locator('#ring').isVisible(),true);
+  assert.deepEqual(await page.locator('.cp-usage b').allTextContents(),['63%']);
+  await page.evaluate(()=>{
+    const turn='33333333-3333-3333-3333-333333333333';
+    const node=document.createElement('div');
+    node.dataset.contentSearchTurnKey=turn;
+    document.querySelector('main').append(node);
+    report({key:turn,total:100,input:400,cached:300,sessionInput:1000,sessionCached:760,contextWindow:1000,lastTotal:400});
+  });
+  await page.evaluate(()=>document.querySelector('#ring').remove());
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='40%');
+  assert.deepEqual(await page.locator('.cp-usage b').allTextContents(),['40%']);
+  await page.evaluate(()=>window.__codexPrismDispose());
+});
+test('Usage capsule validates report-derived context against the visible turn',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>document.querySelector('#ring').removeAttribute('aria-label'));
+  // A row-validated short-key sample is not shown while no UUID turn confirms the composer.
+  await page.evaluate(()=>report({contextWindow:1000,lastTotal:400}));
+  await page.waitForTimeout(75);
+  assert.equal(await page.locator('.cp-usage-context b').innerText(),'—');
+  // Rendering a different UUID turn must not expose the row-validated sample's context.
+  const turn='44444444-4444-4444-4444-444444444444';
+  await page.evaluate(turn=>{
+    const node=document.createElement('div');
+    node.dataset.contentSearchTurnKey=turn;
+    document.querySelector('main').append(node);
+  },turn);
+  await page.waitForTimeout(75);
+  assert.equal(await page.locator('.cp-usage-context b').innerText(),'—');
+  // A report resolved against that visible UUID turn shows its own context.
+  await page.evaluate(turn=>report({key:turn,contextWindow:1000,lastTotal:450}),turn);
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b').textContent==='45%');
+  await page.evaluate(()=>window.__codexPrismDispose());
+});
+test('Usage capsule suppresses retained values while the visible UUID turn disagrees with the selected sidebar row',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>report({input:400,cached:300,sessionInput:1000,sessionCached:760}));
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='76%');
+  // The sidebar still selects thread one while a different UUID turn is rendered.
+  await page.evaluate(()=>{
+    const node=document.createElement('div');
+    node.setAttribute('data-turn-transcript','');
+    node.dataset.turnId='11111111-1111-1111-1111-111111111111';
+    document.querySelector('main').append(node);
+  });
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForSelector('.cp-usage',{timeout:3000});
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.cp-usage-cache b').innerText(),'—');
+  assert.equal(await page.locator('.cp-usage-speed b').innerText(),'—');
+  // A report that resolves against the visible UUID turn fills that thread's own values.
+  await page.evaluate(()=>report({id:'two',key:'11111111-1111-1111-1111-111111111111',input:400,cached:100,sessionInput:1000,sessionCached:500}));
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='50%');
+  await page.evaluate(()=>window.__codexPrismDispose());
+});
+test('Usage capsule rejects retained values for a mismatched non-UUID turn and restores them on a validated turn start',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>report({input:400,cached:300,sessionInput:1000,sessionCached:760}));
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='76%');
+  // No visible keyed turn: the retained values cannot be tied to the composer and stay suppressed.
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForSelector('.cp-usage',{timeout:3000});
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.cp-usage-cache b').innerText(),'—');
+  // Visible non-UUID turn key reused from another chat while the sidebar still
+  // selects thread one: key equality alone must not reuse thread one's values.
+  await page.evaluate(()=>{
+    const node=document.createElement('div');
+    node.dataset.contentSearchTurnKey='a';
+    document.querySelector('main').append(node);
+  });
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForSelector('.cp-usage',{timeout:3000});
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.cp-usage-cache b').innerText(),'—');
+  // A validated turn start for thread one advances the retained turn key and brings its values back.
+  const key='22222222-2222-2222-2222-222222222222';
+  await page.evaluate(key=>{
+    document.querySelector('[data-content-search-turn-key]').dataset.contentSearchTurnKey=key;
+    report({key,method:'turn/started'});
+  },key);
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b').textContent==='76%');
+  assert.deepEqual(await page.locator('.cp-usage b').allTextContents(),['76%','—','63%']);
+  await page.evaluate(()=>window.__codexPrismDispose());
+});
+
 async function controls(t) {
   const page=await fixture(t,{intensity:0,darkPalette:'warm'});
   await page.evaluate(()=>{
@@ -671,6 +1553,146 @@ test('localized context usage clears the heading and the picker animates as a si
     assert.ok((metrics.gap>=10 || metrics.below) && !metrics.overflow,JSON.stringify(metrics));
     assert.equal(metrics.items,0);
     assert.equal(metrics.layer,'none');
+  }
+});
+
+const rippleHome=html.replaceAll('data-thread-scroll-footer','data-home-footer')
+  .replace('data-composer-placement="thread"','data-composer-placement="home"')
+  .replace('data-app-shell-left-panel-appearance','data-app-shell-left-panel-appearance data-sidebar-navigation-root');
+
+async function homeRipples(t){
+  const page=await fixture(t,{ripple:'home',motionLevel:'ultra',inputPriority:true,adaptiveFps:true,
+    onDemand:true,blurSaver:true,deepSleep:false,ambientGlow:true},rippleHome);
+  page.setDefaultTimeout(4000);
+  await page.waitForSelector('.cp-runes');
+  await page.evaluate(()=>{
+    window.draws={field:0,sky:0};
+    for(const [proto,key] of [[WebGL2RenderingContext.prototype,'drawArrays'],[CanvasRenderingContext2D.prototype,'putImageData'],[CanvasRenderingContext2D.prototype,'clearRect']]){
+      const original=proto[key];
+      proto[key]=function(...args){
+        if(this.canvas.matches?.('.cp-runes')&&key!=='clearRect')draws.field++;
+        if(this.canvas.matches?.('.cp-horizon')&&key!=='putImageData')draws.sky++;
+        return original.apply(this,args);
+      };
+    }
+    window.moveOver=(selector,x,y)=>document.querySelector(selector).dispatchEvent(
+      new PointerEvent('pointermove',{clientX:x,clientY:y,pointerType:'mouse',bubbles:true}));
+    window.moveOver('main',450,175);
+  });
+  await page.waitForFunction(()=>draws.field>0);
+  return page;
+}
+
+test('home ripples keep moving through typing, composition and sidebar sweeps without waking the horizon',async t=>{
+  const page=await homeRipples(t);
+  const editor=page.locator('.ProseMirror');
+  await editor.focus();
+  const observe=async fn=>{
+    await page.evaluate(()=>{draws.field=draws.sky=0;});
+    await fn();
+    const sample=await page.evaluate(()=>draws);
+    assert.ok(sample.field>=2 && sample.field<=15,JSON.stringify(sample));
+    assert.equal(sample.sky,0);
+  };
+  await editor.dispatchEvent('compositionstart');
+  await observe(()=>page.waitForTimeout(760));
+  await editor.dispatchEvent('compositionend');
+  await observe(()=>page.evaluate(async()=>{
+    const editor=document.querySelector('.ProseMirror');
+    for(let i=0;i<11;i++){
+      editor.dispatchEvent(new InputEvent('input',{bubbles:true,data:'a'}));
+      await new Promise(r=>setTimeout(r,65));
+    }
+  }));
+  await page.waitForTimeout(400);
+  await page.evaluate(()=>{moveOver('aside',50,90);moveOver('aside',50,160)});
+  await observe(()=>page.waitForTimeout(800));
+  await page.evaluate(()=>moveOver('main',430,172));
+  await page.waitForFunction(()=>draws.sky>0);
+});
+
+test('home ripples honor focus, visibility, reduced motion, static mode and cleanup',async t=>{
+  const page=await homeRipples(t);
+  const quiet=async()=>{
+    const n=await page.evaluate(()=>draws.field);
+    await page.waitForTimeout(460);
+    assert.equal(await page.evaluate(()=>draws.field),n);
+  };
+  const moving=async()=>{
+    const n=await page.evaluate(()=>draws.field);
+    await page.waitForFunction(n=>draws.field>n+1,n);
+  };
+  const focus=on=>page.evaluate(on=>{
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>on});
+    window.dispatchEvent(new Event(on?'focus':'blur'));
+  },on);
+  await focus(false);await quiet();
+  await focus(true);await moving();
+  const hide=on=>page.evaluate(on=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:on});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },on);
+  await hide(true);await quiet();
+  await hide(false);await moving();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.waitForTimeout(200);await quiet();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await moving();
+  await hostPatch(page,{performanceMode:true});
+  await quiet();
+  assert.equal(await page.locator('.cp-runes').count(),0);
+  await hostPatch(page,{performanceMode:false,ripple:'home',ambientGlow:false});
+  await moving();
+  await hostPatch(page,{ripple:'off'});
+  await quiet();
+  assert.equal(await page.locator('.cp-runes').count(),0);
+  await hostPatch(page,{ripple:'all'});
+  await moving();
+  await page.evaluate(()=>document.querySelector('[data-composer-placement]').dataset.composerPlacement='thread');
+  await page.waitForSelector('.cp-atmosphere[data-home="0"]',{state:'attached'});
+  await page.waitForTimeout(160);await quiet();
+  await page.evaluate(()=>document.querySelector('[data-composer-placement]').dataset.composerPlacement='home');
+  await moving();
+  await page.evaluate(()=>window.__codexPrismDispose());
+  await quiet();
+});
+
+test('new chat ripples survive idle and resume after actual scrolling without a pointer event',async t=>{
+  const page=await homeRipples(t);
+  await page.evaluate(()=>moveOver('aside',60,125));
+  await page.waitForTimeout(5100);
+  const field=()=>page.evaluate(()=>draws.field);
+  const idle=await field();
+  await page.waitForTimeout(800);
+  const count=await field()-idle;
+  assert.ok(count>=1 && count<=7,String(count));
+  await page.locator('aside').dispatchEvent('wheel',{deltaY:120});
+  const paused=await field();
+  await page.waitForTimeout(140);
+  assert.equal(await field(),paused);
+  await page.waitForFunction(n=>draws.field>n+1,paused);
+  await hostPatch(page,{inputPriority:false,freezeOnScroll:false,adaptiveFps:false,ambientGlow:false,ripple:'home'});
+  await page.locator('.ProseMirror').dispatchEvent('input');
+  await page.waitForFunction(n=>draws.field>n+1,await field());
+});
+
+test('all dock switches explain their effect and the motion page fits a narrow dock in both languages',async t=>{
+  for(const language of ['zh-CN','en']){
+    const page=await fixture(t,{language,dockWidth:380});
+    page.setDefaultTimeout(3500);
+    await page.keyboard.press('Alt+Shift+p');
+    for(const tab of ['appearance','motion','wallpaper','mascot','system']){
+      await page.locator('[data-tab='+tab+']').click();
+      const switches=page.locator('#prism-panel [role=switch]');
+      const missing=await switches.evaluateAll(list=>list.filter(n=>!n.title || n.title!==n.getAttribute('aria-description')).map(n=>n.getAttribute('aria-label')));
+      assert.ok(await switches.count()>1,tab);
+      assert.deepEqual(missing,[],language+' '+tab+' '+missing.join(', '));
+      if(tab==='motion'){
+        assert.match(await page.locator('[data-setting=inputPriority]').getAttribute('aria-label'),/打字时暂停视频|Pause video while typing/);
+        assert.match(await page.locator('[data-setting=freezeOnScroll]').getAttribute('aria-description'),/快速划过左栏|sidebar sweeps/);
+        assert.equal(await page.locator('.dock-main').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
+      }
+    }
   }
 });
 
@@ -919,6 +1941,442 @@ async function taskStart(page) {
     button.setAttribute('aria-label','停止');document.querySelector('[data-composer-surface-variant]').append(button);
   });
 }
+const secondsInChip=page=>page.locator('.cp-status-clock').evaluate(n=>
+  n.textContent.split(':').reduce((seconds,part)=>seconds*60+Number(part),0));
+const untilTask=(page,phase)=>page.waitForSelector('#codex-prism-task-island[data-phase="'+phase+'"]',{timeout:3500});
+async function runningTab(page,id,turn,caption,sidebar=true){
+  await page.evaluate(({id,turn,caption,sidebar})=>{
+    let main=document.querySelector('main');
+    if(main.id && main.id!==id){
+      const copy=main.cloneNode(true);
+      copy.querySelector('[data-content-search-turn-key]').remove();
+      copy.querySelector('button[aria-label="停止"]').remove();
+      main.after(copy);
+      main=copy;
+    }
+    main.id=id;
+    for(const n of document.querySelectorAll('main')){
+      n.hidden=n!==main;
+      n.dataset.appShellActivePage=String(n===main);
+    }
+    if(sidebar)document.querySelector('aside').innerHTML='<div data-app-action-sidebar-thread-id="local:'+id+
+      '" data-app-action-sidebar-thread-host-id="local" data-app-action-sidebar-thread-selected="true"></div>';
+    const item=document.createElement('div');
+    item.dataset.contentSearchTurnKey=turn;
+    item.innerHTML='<article data-turn-transcript><div data-live-response-surface><span data-activity-text-slot></span></div></article>';
+    item.querySelector('span').textContent=caption;
+    main.append(item);
+    main.querySelector('[data-composer-surface-variant]').insertAdjacentHTML('beforeend','<button aria-label="停止"></button>');
+  },{id,turn,caption,sidebar});
+}
+const turnA='550e8400-e29b-41d4-a716-446655440001',turnB='550e8400-e29b-41d4-a716-446655440002';
+const taskNotice=(page,threadId,id,seconds,method='turn/started')=>page.evaluate(({threadId,id,seconds,method})=>{
+  window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,
+    data:{type:'mcp-notification',method,hostId:'local',params:{threadId,
+      turn:{id,startedAtMs:Date.now()-seconds*1000}}}}));
+},{threadId,id,seconds,method});
+test('approval follows its own page through reuse, remount and wake without a Stop button',async t=>{
+  const page=await fixture(t,{...workSettings,deepSleep:true});
+  await taskNotice(page,'one',turnA,71);
+  await runningTab(page,'one',turnA,'正在编辑');
+  await untilTask(page,'editing');
+  await page.evaluate(()=>{
+    document.querySelector('article').dataset.approvalPending='true';
+    document.querySelector('button[aria-label="停止"]').remove();
+  });
+  await untilTask(page,'approval');
+  await page.evaluate(()=>{
+    const a=document.getElementById('one'),b=a.cloneNode(true);
+    b.id='two';b.querySelector('[data-content-search-turn-key]').remove();
+    b.querySelector('[data-composer-surface-variant]').replaceWith(a.querySelector('[data-composer-surface-variant]'));
+    a.hidden=true;a.dataset.appShellActivePage='false';a.after(b);
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two';
+  });
+  await page.waitForSelector('#codex-prism-task-island',{state:'detached',timeout:1200});
+  await page.evaluate(()=>{
+    const a=document.getElementById('one'),b=document.getElementById('two');
+    a.querySelector('[data-thread-scroll-footer]').append(b.querySelector('[data-composer-surface-variant]').cloneNode(true));
+    b.remove();a.hidden=false;a.dataset.appShellActivePage='true';
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:one';
+  });
+  await untilTask(page,'approval');
+  for(const hidden of [true,false])await page.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },hidden);
+  await untilTask(page,'approval');
+  assert.ok(await secondsInChip(page)>=71);
+});
+
+test('a task starting mid-scroll sees newly inserted approval and failure before scroll settles',async t=>{
+  const page=await fixture(t,{...workSettings,freezeOnScroll:false});
+  await taskNotice(page,'A',turnA,45);
+  await page.evaluate(key=>{
+    const timeline=document.querySelector('[data-app-action-timeline-scroll]');
+    const scroll=()=>timeline.dispatchEvent(new Event('scroll'));
+    scroll();window.scrollLoop=setInterval(scroll,40);
+    const item=document.createElement('div');
+    item.dataset.contentSearchTurnKey=key;
+    item.innerHTML='<article data-turn-transcript><div data-live-response-surface><span data-activity-text-slot>正在编辑</span></div></article>';
+    timeline.append(item);
+    document.querySelector('[data-composer-surface-variant]').insertAdjacentHTML('beforeend','<button aria-label="停止"></button>');
+  },turnA);
+  const whileScrolling=phase=>page.waitForFunction(phase=>document.querySelector('[data-cp-scrolling]') &&
+    document.querySelector('#codex-prism-task-island')?.dataset.phase===phase,phase,{timeout:1700});
+  await whileScrolling('editing');
+  assert.ok(await secondsInChip(page)>=45);
+  await page.locator('article').evaluate(n=>n.insertAdjacentHTML('beforeend','<div data-approval-pending="true"></div>'));
+  await whileScrolling('approval');
+  await page.evaluate(()=>{
+    const t=document.querySelector('article');
+    t.querySelector('[data-approval-pending]').remove();
+    t.dataset.turnStatus='failed';
+    document.querySelector('button[aria-label="停止"]').remove();
+  });
+  await whileScrolling('error');
+  await page.evaluate(()=>clearInterval(window.scrollLoop));
+  await page.waitForTimeout(550);
+  assert.equal(await page.locator('#codex-prism-task-island').getAttribute('data-phase'),'error');
+});
+
+test('usage rejects a background update while the selected row lags behind the visible turn',async t=>{
+  const page=await usageFixture(t);
+  const cache=page.locator('.cp-usage-cache b');
+  await page.evaluate(key=>{
+    const n=document.createElement('div');
+    n.dataset.contentSearchTurnKey=key;
+    n.innerHTML='<article data-turn-transcript></article>';
+    document.querySelector('main').prepend(n);
+    report({id:'two',key,cached:350});
+  },turnB);
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b')?.textContent==='35%');
+  await page.evaluate(key=>report({id:'one',key,cached:880}),turnA);
+  await page.waitForTimeout(100);
+  assert.equal(await cache.innerText(),'35%');
+  await page.evaluate(()=>document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two');
+  await page.waitForTimeout(100);
+  assert.equal(await cache.innerText(),'35%');
+});
+
+test('task clock binds the visible UUID before the sidebar catches up and accepts a late start without a sidebar',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskNotice(page,'first',turnA,74);
+  await taskNotice(page,'second',turnB,32);
+  await runningTab(page,'first',turnA,'正在编辑');
+  await untilTask(page,'editing');
+  // Second page mounted, row still first.
+  await runningTab(page,'second',turnB,'正在测试',false);
+  await untilTask(page,'testing');
+  assert.ok(Math.abs(await secondsInChip(page)-32)<5);
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:second';
+    document.querySelector('#second article').dataset.changedFileCount='2';
+  });
+  await page.waitForTimeout(140);
+  assert.ok(Math.abs(await secondsInChip(page)-32)<5);
+  await page.evaluate(()=>{
+    document.querySelector('aside').remove();
+    document.querySelector('#second [data-content-search-turn-key]').dataset.contentSearchTurnKey='550e8400-e29b-41d4-a716-446655440003';
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-status-clock')?.textContent==='0:00',null,{timeout:2200});
+  await taskNotice(page,'second','550e8400-e29b-41d4-a716-446655440003',56);
+  assert.ok(await secondsInChip(page)>=56);
+});
+
+test('a host start supersedes an earlier UI estimate across windows without accepting a later estimate',async t=>{
+  const open=await taskWindows(t);
+  const a=await open('index'),b=await open('detached-window');
+  await runningTab(a,'one',turnA,'正在编辑');
+  await untilTask(a,'editing');
+  await a.waitForTimeout(2200);
+  assert.ok(await secondsInChip(a)>=2);
+  await runningTab(b,'one',turnA,'正在编辑',false);
+  await untilTask(b,'editing');
+  await b.waitForFunction(()=>Number(document.querySelector('.cp-status-clock')?.textContent.split(':')[1])>=2,null,{timeout:2400});
+  await taskNotice(a,'one',turnA,0);
+  await b.waitForFunction(()=>document.querySelector('.cp-status-clock')?.textContent==='0:00',null,{timeout:1300});
+  assert.ok(await secondsInChip(a)<2);
+  // An event without a usable host time must not override the corrected start.
+  await taskNotice(b,'one',turnA,8640000);
+  await b.waitForTimeout(130);
+  assert.ok(Math.abs(await secondsInChip(a)-await secondsInChip(b))<=1);
+});
+
+test('task clock protects a running turn through 65 background turns even without completion notifications',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskNotice(page,'one',turnA,100);
+  await runningTab(page,'one',turnA,'正在编辑');
+  await untilTask(page,'editing');
+  for(const completed of [true,false]){
+    await page.evaluate(completed=>{
+      for(let i=0;i<65;i++){
+        const params={threadId:'background',turn:{id:'quick-'+completed+'-'+i}};
+        for(const method of completed?['turn/started','turn/completed']:['turn/started']){
+          window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,
+            data:{type:'mcp-notification',method,hostId:'local',params}}));
+        }
+      }
+      const main=document.getElementById('one');
+      main.replaceWith(main.cloneNode(true));
+    },completed);
+    await page.waitForTimeout(240);
+    await untilTask(page,'editing');
+    assert.ok(await secondsInChip(page)>=100,'background history evicted the active task');
+  }
+});
+
+test('a late transcript keeps the pending thread time and an explicit failure beats a lingering Stop button',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskNotice(page,'first',turnA,75);
+  await taskNotice(page,'second',turnB,26);
+  await page.evaluate(()=>{
+    document.querySelector('aside').innerHTML='<div data-app-action-sidebar-thread-id="local:second" data-app-action-sidebar-thread-selected="true"></div>';
+    document.querySelector('[data-composer-surface-variant]').insertAdjacentHTML('beforeend','<button aria-label="停止"></button>');
+  });
+  await untilTask(page,'working');
+  assert.ok(Math.abs(await secondsInChip(page)-26)<5);
+  await page.evaluate(key=>{
+    const wrapper=document.createElement('div');
+    wrapper.dataset.contentSearchTurnKey=key;
+    wrapper.innerHTML='<article data-turn-transcript><div data-live-response-surface><span data-activity-text-slot>正在测试</span></div></article>';
+    document.querySelector('main').append(wrapper);
+  },turnB);
+  await untilTask(page,'testing');
+  await page.locator('article').evaluate(n=>n.dataset.turnStatus='failed');
+  await untilTask(page,'error');
+  await page.locator('article').evaluate(n=>n.dataset.changedFileCount='2');
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#codex-prism-task-island').getAttribute('data-phase'),'error');
+  assert.ok(Math.abs(await secondsInChip(page)-26)<5);
+});
+
+test('task clock survives switching between running sessions and replacing the editor, resets on the next turn',async t=>{
+  const page=await fixture(t,workSettings);
+  await runningTab(page,'first','turn-a','正在编辑');
+  await untilTask(page,'editing');
+  await page.waitForTimeout(2150);
+  const elapsed=await secondsInChip(page);
+  assert.ok(elapsed>=2);
+  await runningTab(page,'second','turn-b','正在测试');
+  await untilTask(page,'testing');
+  assert.ok(await secondsInChip(page)<elapsed);
+  await page.waitForTimeout(1050);
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:first';
+    for(const n of document.querySelectorAll('main')){
+      n.hidden=n.id!=='first';n.dataset.appShellActivePage=String(!n.hidden);
+    }
+  });
+  await untilTask(page,'editing');
+  assert.ok(await secondsInChip(page)>=elapsed+1,'the first session lost its start');
+  await page.locator('#first [data-composer-surface-variant]').evaluate(n=>n.replaceWith(n.cloneNode(true)));
+  await page.waitForTimeout(260);
+  assert.ok(await secondsInChip(page)>=elapsed+1);
+  await page.locator('#first [data-content-search-turn-key]').evaluate(n=>n.dataset.contentSearchTurnKey='turn-c');
+  await page.waitForTimeout(300);
+  assert.ok(await secondsInChip(page)<elapsed,'new turn inherited the old clock');
+});
+
+async function taskWindows(t,markup=html,compile=compileRuntimeBundle){
+  const ctx=await browser.newContext();
+  t.after(()=>ctx.close());
+  await ctx.route('**/*',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:markup}));
+  const cfg={...workSettings,language:'zh-CN',outputTps:false,cacheHitRate:false,contextCapsule:false};
+  const {script}=compile(cfg);
+  const open=async name=>{
+    const p=await ctx.newPage();
+    await p.goto('https://prism.invalid/'+name+'.html');
+    await p.evaluate(source=>{
+      window.sent=[];
+      const post=BroadcastChannel.prototype.postMessage;
+      BroadcastChannel.prototype.postMessage=function(value){sent.push([this.name,value]);return post.call(this,value);};
+      window.__codexPrismHostCall=()=>{};
+      Function('location',source)({protocol:'app:',host:'-',pathname:location.pathname,search:''});
+    },script);
+    return p;
+  };
+  return open;
+}
+test('task clocks keep unowned short IDs inside their own view and window',async t=>{
+  const open=await taskWindows(t);
+  const a=await open('index'),b=await open('detached-window');
+  await runningTab(a,'one','turn-1','正在编辑',false);
+  await untilTask(a,'editing');
+  await a.waitForTimeout(1410);
+  await runningTab(b,'two','turn-1','正在测试',false);
+  await untilTask(b,'testing');
+  await b.waitForTimeout(230);
+  assert.equal(await secondsInChip(b),0);
+  assert.equal(await a.evaluate(()=>sent.length),0);
+  await runningTab(a,'two','turn-1','正在测试',false);
+  await untilTask(a,'testing');
+  assert.equal(await secondsInChip(a),0);
+});
+test('task clocks synchronize late windows without sharing unrelated turns, persisting IDs or relying on the usage capsule',async t=>{
+  const open=await taskWindows(t);
+  const a=await open('index');
+  const id='private-thread',key='10000001-0102-4000-8000-000000000003';
+  await a.evaluate(({id,key})=>{
+    window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,
+      data:{type:'mcp-notification',hostId:'local',method:'turn/started',
+        params:{threadId:id,turn:{id:key,startedAt:Math.floor(Date.now()/1000)-12}}}}));
+  },{id,key});
+  await runningTab(a,id,key,'正在编辑');
+  await untilTask(a,'editing');
+  assert.ok(await secondsInChip(a)>=12);
+  const b=await open('detached-window');
+  await runningTab(b,id,key,'正在编辑',false);
+  await untilTask(b,'editing');
+  await b.waitForFunction(()=>Number(document.querySelector('.cp-status-clock')?.textContent.split(':')[1])>=12,null,{timeout:3000});
+  assert.ok(Math.abs(await secondsInChip(a)-await secondsInChip(b))<=1);
+  // Neither the source nor its sidebar-free peer may pass A's time to C.
+  const c=await open('index');
+  await runningTab(c,'another-thread',key,'正在测试');
+  await untilTask(c,'testing');
+  await c.waitForTimeout(320);
+  assert.ok(await secondsInChip(c)<5);
+  for(const p of [a,b,c]){
+    const sample=await p.evaluate(()=>({messages:sent,stored:[{...localStorage},{...sessionStorage}]}));
+    assert.ok(sample.messages.length>0 && sample.messages.length<10);
+    assert.doesNotMatch(JSON.stringify(sample),/private-thread|another-thread|10000001-0102/);
+    await p.evaluate(()=>window.__codexPrismDispose());
+  }
+});
+
+test('task clock ignores foreign starts and restores after sleep without a window channel',async t=>{
+  const page=await fixture(t,{...workSettings,deepSleep:true});
+  await page.evaluate(()=>{
+    Object.defineProperty(window,'BroadcastChannel',{value:undefined});
+    const notify=(origin,id,age)=>window.dispatchEvent(new MessageEvent('message',{source:window,origin,
+      data:{type:'mcp-notification',method:'turn/started',params:{threadId:'sleep',
+        turn:{id,startedAtMs:Date.now()-age}}}}));
+    notify('https://wrong.invalid','turn-1',60000);
+    notify(location.origin,'turn-1',8000);
+  });
+  await runningTab(page,'sleep','turn-1','正在编辑');
+  await untilTask(page,'editing');
+  const before=await secondsInChip(page);
+  assert.ok(before>=8 && before<60);
+  const hide=value=>page.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },value);
+  await hide(true);
+  assert.equal(await page.locator('.cp-status-clock').count(),0);
+  await page.locator('#sleep').evaluate(n=>n.replaceWith(n.cloneNode(true)));
+  await page.waitForTimeout(1100);
+  await hide(false);
+  await untilTask(page,'editing');
+  assert.ok(await secondsInChip(page)>=before+1);
+});
+
+test('task status responds to approval and failure while scrolling continuously',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskStart(page);
+  await untilTask(page,'editing');
+  await page.evaluate(()=>{
+    const scroll=()=>document.querySelector('[data-app-action-timeline-scroll]').dispatchEvent(new Event('scroll'));
+    window.rolling=setInterval(scroll,40);
+    scroll();
+    document.querySelector('article').dataset.approvalPending='true';
+  });
+  const duringScroll=phase=>page.waitForFunction(p=>!!document.querySelector('[data-cp-scrolling]') &&
+    document.querySelector('#codex-prism-task-island')?.dataset.phase===p,phase,{timeout:1500});
+  await duringScroll('approval');
+  await page.evaluate(()=>{
+    const turn=document.querySelector('article');
+    turn.dataset.approvalPending='false';turn.dataset.turnStatus='failed';
+    document.querySelector('button[aria-label="停止"]').remove();
+  });
+  await duringScroll('error');
+  await page.evaluate(()=>clearInterval(window.rolling));
+  await page.waitForSelector('[data-cp-scrolling]',{state:'detached'});
+  assert.equal(await page.locator('#codex-prism-task-island').getAttribute('data-phase'),'error');
+});
+
+test('a visible task stays animated on blur while reduced motion and hidden windows stay quiet',async t=>{
+  const page=await fixture(t,{...workSettings,blurSaver:true});
+  await taskStart(page);
+  await untilTask(page,'editing');
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false});
+    window.dispatchEvent(new Event('blur'));
+  });
+  assert.equal(await page.locator('html').getAttribute('data-codex-prism-win-blur'),'1');
+  const bar=page.locator('.cp-status-glyph i').first();
+  assert.equal(await bar.evaluate(n=>getComputedStyle(n).animationPlayState),'running');
+  const time=()=>bar.evaluate(n=>n.getAnimations()[0]?.currentTime);
+  const first=await time();
+  await page.waitForTimeout(260);
+  assert.ok(await time()>first);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.waitForSelector('#codex-prism-task-island[data-still]');
+  assert.equal(await bar.evaluate(n=>n.getAnimations().length),0);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.locator('#codex-prism-task-island').count(),0);
+});
+
+test('task status settles after a scroll even when the window loses focus before the last frame',async t=>{
+  const page=await fixture(t,{...workSettings,blurSaver:true,freezeOnScroll:false});
+  const chip=page.locator('#codex-prism-task-island');
+  await taskStart(page);
+  await page.waitForSelector('#codex-prism-task-island[data-phase=editing]');
+  await page.evaluate(()=>{
+    document.querySelector('[data-app-action-timeline-scroll]').dispatchEvent(new Event('scroll'));
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false});
+    window.dispatchEvent(new Event('blur'));
+    document.querySelector('article').dataset.turnStatus='completed';
+    document.querySelector('button[aria-label="停止"]').remove();
+  });
+  await page.waitForSelector('[data-cp-scrolling]',{state:'detached',timeout:1800});
+  await page.waitForSelector('#codex-prism-task-island[data-phase=done]',{timeout:1600});
+  assert.equal(await page.locator('html').getAttribute('data-codex-prism-win-blur'),'1');
+  assert.equal(await page.locator('.cp-task-flow').count(),0,'blur saver must keep the decorative sweep off');
+  const clock=chip.locator('.cp-status-clock');
+  const end=await clock.textContent();
+  await page.waitForTimeout(1050);
+  assert.equal(await clock.textContent(),end);
+  await chip.waitFor({state:'detached',timeout:2500});
+});
+
+test('hidden task details skip caption scans and still track completion',async t=>{
+  const hidden={...workSettings,taskIsland:false,petWorkbench:true,mascot:{enabled:false}};
+  const page=await fixture(t,hidden);
+  await taskStart(page);
+  await page.waitForSelector('.cp-task-flow',{state:'attached',timeout:2200});
+  const counts=await page.evaluate(async()=>{
+    const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    await settle();
+    const root=document.getElementById('root'), turn=root.querySelector('[data-turn-transcript]');
+    const slot=turn.querySelector('[data-activity-text-slot]');
+    let scans=0,details=0;
+    const find=root.querySelectorAll, query=turn.querySelectorAll;
+    root.querySelectorAll=function(s){if(s==='[data-composer-surface-variant]')scans++;return find.call(this,s)};
+    turn.querySelectorAll=function(s){details++;return query.call(this,s)};
+    try {
+      slot.firstChild.data='Running command';await settle();
+      slot.textContent='正在测试';await settle();
+      turn.dataset.changedFileCount='6';
+      turn.insertAdjacentHTML('beforeend','<span data-turn-summary-slot aria-label="Changed 6 files"></span>');
+      await settle();
+      return {scans,details};
+    } finally { root.querySelectorAll=find;turn.querySelectorAll=query; }
+  });
+  assert.deepEqual(counts,{scans:0,details:0});
+  await hostPatch(page,{...hidden,taskIsland:true});
+  await untilTask(page,'testing');
+  assert.match(await page.locator('#codex-prism-task-island').innerText(),/6 个文件/);
+  await hostPatch(page,hidden);
+  await page.evaluate(()=>{
+    document.querySelector('article').dataset.turnStatus='completed';
+    document.querySelector('button[aria-label="停止"]').remove();
+  });
+  await page.waitForSelector('.cp-task-flow[data-finish=true]',{state:'attached',timeout:2200});
+});
+
 test('the island, a single perimeter sweep and workbench use live evidence and separate switches',async t=>{
   const page=await fixture(t,workSettings);
   await taskStart(page);
@@ -957,6 +2415,88 @@ test('the island, a single perimeter sweep and workbench use live evidence and s
   await page.waitForSelector('#codex-prism-task-island',{state:'detached',timeout:3600});
   assert.equal(await page.locator('.cp-task-flow').count(),0);
 });
+test('draft controls keep the current task running until its final response',async t=>{
+  const page=await fixture(t,workSettings);
+  const island=page.locator('#codex-prism-task-island');
+  const editing=page.locator('[data-workbench="editing"]');
+  const editor=page.locator('[data-composer-surface-variant]');
+  await taskStart(page);
+  await editing.waitFor();
+  await editor.evaluate(el=>{
+    el.querySelector('.ProseMirror').textContent='Next draft';
+    el.querySelector('button[aria-label="停止"]').outerHTML='<button aria-label="Steer"></button>';
+  });
+  // Wait past the grace period for a Stop control that disappeared.
+  await page.waitForTimeout(1300);
+  assert.equal(await editing.count(),1);
+  assert.equal(await island.getAttribute('data-phase'),'editing');
+  await editor.getByRole('button',{name:'Steer'}).evaluate(el=>el.setAttribute('aria-label','Queue'));
+  await page.locator('article').evaluate(el=>el.dataset.turnStatus='completed');
+  await page.waitForSelector('#codex-prism-task-island[data-phase="done"]',{timeout:1800});
+  assert.equal(await page.getByRole('button',{name:'Queue'}).count(),1);
+});
+
+test('a reused button starts a task during auto-scroll, but a draft alone stays idle',async t=>{
+  const page=await fixture(t,workSettings);
+  await page.evaluate(()=>{
+    const timeline=document.querySelector('[data-app-action-timeline-scroll]');
+    const editor=document.querySelector('[data-composer-surface-variant]');
+    editor.insertAdjacentHTML('beforeend','<button id="reuse" aria-label="Queue"></button>');
+    timeline.insertAdjacentHTML('beforeend','<article data-turn-transcript><span data-activity-text-slot>正在编辑</span></article>');
+    window.prismTestScroll=setInterval(()=>timeline.dispatchEvent(new Event('scroll')),25);
+  });
+  try {
+    await page.waitForSelector('[data-cp-scrolling]',{state:'attached',timeout:1800});
+    await page.waitForTimeout(190);
+    assert.equal(await page.locator('#codex-prism-task-island').count(),0);
+    await page.locator('#reuse').evaluate(el=>el.setAttribute('aria-label','Stop'));
+    await untilTask(page,'editing');
+    await page.locator('#reuse').evaluate(el=>el.setAttribute('aria-label','排队'));
+    await page.waitForTimeout(1400);
+    assert.equal(await page.locator('#codex-prism-task-island[data-phase="editing"]').count(),1);
+    await page.locator('article').evaluate(el=>el.dataset.turnStatus='failed');
+    await untilTask(page,'error');
+    assert.equal(await page.locator('[data-cp-scrolling]').count(),1);
+  } finally {
+    await page.evaluate(()=>clearInterval(window.prismTestScroll));
+  }
+});
+
+test('a draft returning to Send during continuous scroll releases an unconfirmed task',async t=>{
+  const page=await fixture(t,{...workSettings,freezeOnScroll:false});
+  await page.evaluate(()=>{
+    const timeline=document.querySelector('[data-app-action-timeline-scroll]');
+    const scroll=()=>timeline.dispatchEvent(new Event('scroll'));
+    scroll();window.prismTestScroll=setInterval(scroll,35);
+    timeline.insertAdjacentHTML('beforeend','<article data-turn-transcript><span data-activity-text-slot>正在编辑</span></article>');
+    const editor=document.querySelector('[data-composer-surface-variant]');
+    editor.insertAdjacentHTML('beforeend','<button id="reuse" aria-label="Stop"></button>');
+  });
+  try {
+    await untilTask(page,'editing');
+    const relabel=label=>page.locator('#reuse').evaluate((el,value)=>el.setAttribute('aria-label',value),label);
+    await relabel('Queue');
+    await page.waitForTimeout(250);
+    await relabel('Send');
+    await page.waitForSelector('#codex-prism-task-island',{state:'detached',timeout:2500});
+    assert.equal(await page.locator('[data-cp-scrolling]').count(),1);
+    assert.equal(await page.locator('.cp-task-flow').count(),0);
+  } finally {
+    await page.evaluate(()=>clearInterval(window.prismTestScroll));
+  }
+});
+
+test('cancelling a turn takes priority over an active draft',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskStart(page);await untilTask(page,'editing');
+  await page.locator('button[aria-label="停止"]').evaluate(el=>el.setAttribute('aria-label','引導'));
+  await page.waitForTimeout(1300);
+  assert.equal(await page.locator('#codex-prism-task-island[data-phase="editing"]').count(),1);
+  await page.locator('article').evaluate(el=>el.dataset.turnStatus='cancelled');
+  await untilTask(page,'stopped');
+  assert.equal(await page.locator('.cp-task-flow').count(),0);
+});
+
 test('manual stop and reduced motion never trigger a success sweep',async t=>{
   const page=await fixture(t,workSettings);
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -999,6 +2539,287 @@ test('the dock persists each motion switch and previews stay local',async t=>{
   assert.equal(await page.locator('.cp-task-flow,#codex-prism-task-island,#codex-prism-mascot-host').count(),0);
 });
 
+test('waking a window places pets at home on the first painted frame',async t=>{
+  const page=await fixture(t,{motionLevel:'smooth',deepSleep:true,mascot:{enabled:true,group:'pair'}});
+  await page.waitForSelector('[data-mascot-id]');
+  await page.waitForTimeout(400);
+  const samples=await page.evaluate(async()=>{
+    const positions=()=>[...document.querySelectorAll('[data-mascot-id]')].map(n=>Math.round(n.getBoundingClientRect().x));
+    const frames=[positions()];
+    for(const value of [true,false]){
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    for(let i=0;i<5;i++){
+      await new Promise(requestAnimationFrame);
+      frames.push(positions());
+    }
+    return frames;
+  });
+  assert.equal(samples[0].length,2);
+  assert.ok(samples.every(frame=>frame.length===2 && frame.every((x,i)=>Math.abs(x-samples[0][i])<12)),JSON.stringify(samples));
+});
+
+test('sidebar traversal does not measure pets or light the composer on every pointer move',async t=>{
+  const list='<div data-sidebar-navigation-root style="height:280px;overflow:auto">'+
+    '<div class="sidebar-item" data-app-action-sidebar-thread-row><button>Thread</button></div>'.repeat(160)+'</div>';
+  const page=await fixture(t,{...workSettings,reduceCodexMotion:false},html.replace('</aside>',list+'</aside>'));
+  await page.waitForSelector('[data-mascot-id]');
+  await page.waitForSelector('.cp-glass-light',{state:'attached'});
+  const result=await page.evaluate(async()=>{
+    const nav=document.querySelector('[data-sidebar-navigation-root]'),pet=document.getElementById('codex-prism-mascot-host');
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const rect=pet.getBoundingClientRect.bind(pet);
+    let reads=0;
+    pet.getBoundingClientRect=()=>{reads++;return rect()};
+    const frame=()=>new Promise(requestAnimationFrame);
+    const pos=box.getBoundingClientRect();
+    const move=(n,x,y)=>n.dispatchEvent(new PointerEvent('pointermove',{clientX:x,clientY:y,bubbles:true,pointerType:'mouse'}));
+    move(box,pos.x+40,pos.y+20);await frame();await frame();
+    const lit=()=>!!box.querySelector('.cp-glass-light').style.getPropertyValue('--cp-hot');
+    const wasLit=lit();
+    reads=0;
+    for(let i=0;i<120;i++){
+      move(nav.children[i].firstChild,30,100);
+      if(i%20===0){nav.scrollTop+=32;await frame();}
+    }
+    await frame();await frame();
+    return {reads,wasLit,lit:lit(),scrolled:nav.scrollTop};
+  });
+  assert.equal(result.reads,0,JSON.stringify(result));
+  assert.ok(result.wasLit&&!result.lit&&result.scrolled>0,JSON.stringify(result));
+});
+
+test('wheel bursts share one quiet period across navigation and transcript without toggling the lens or video',async t=>{
+  const {page}=await playingPaper(t,{...workSettings,freezeOnScroll:true,onDemand:true});
+  const stats=await page.evaluate(async()=>{
+    const nav=document.querySelector('aside'), rail=document.querySelector('[data-app-action-timeline-scroll]');
+    const video=document.querySelector('video'), box=document.querySelector('[data-composer-surface-variant]');
+    const pet=document.getElementById('codex-prism-mascot-host');
+    nav.setAttribute('data-app-action-sidebar-scroll','');
+    const wheel=(el,ctrlKey=false)=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:70,ctrlKey,bubbles:true,cancelable:true}));
+    const scroll=el=>el.dispatchEvent(new Event('scroll'));
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const events={pause:0,play:0,lens:0,reads:0};
+    for(const type of ['pause','play'])video.addEventListener(type,()=>events[type]++);
+    const observer=new MutationObserver(entries=>events.lens+=entries.length);
+    observer.observe(box,{attributes:true,attributeFilter:['data-cp-scrolling']});
+    wheel(box);wheel(rail,true);
+    const excluded=!video.paused;
+    const native=wheel(nav);
+    const navOnly=video.paused&&!box.hasAttribute('data-cp-scrolling');
+    scroll(nav);
+    const rect=pet.getBoundingClientRect.bind(pet);
+    pet.getBoundingClientRect=()=>{events.reads++;return rect()};
+    for(let i=0;i<3;i++){
+      await wait(195);
+      wheel(rail);scroll(rail);
+      for(let j=0;j<20;j++)rail.dispatchEvent(new PointerEvent('pointermove',{clientX:450,clientY:150,bubbles:true}));
+    }
+    const held=video.paused && box.hasAttribute('data-cp-scrolling') && pet.hasAttribute('data-cp-scroll-hold');
+    await wait(900);
+    observer.disconnect();
+    const resumed=!video.paused && !box.hasAttribute('data-cp-scrolling') && !pet.hasAttribute('data-cp-scroll-hold');
+    return {excluded,native,navOnly,held,resumed,...events};
+  });
+  assert.deepEqual(stats,{excluded:true,native:true,navOnly:true,held:true,resumed:true,pause:1,play:1,lens:2,reads:0});
+});
+
+test('idle companions stay asleep on sidebar traversal and wake on deliberate input',async t=>{
+  const page=await fixture(t,{...workSettings,onDemand:true,smartVideo:false});
+  const stage=page.locator('#codex-prism-mascot-host');
+  await page.waitForSelector('#codex-prism-mascot-host[data-cp-resting]',{state:'attached',timeout:8000});
+  const nav=page.locator('aside');
+  await nav.evaluate(n=>n.setAttribute('data-sidebar-navigation-root',''));
+  await nav.dispatchEvent('pointermove',{clientX:90,clientY:120});
+  assert.equal(await stage.getAttribute('data-cp-resting'),'');
+  await nav.dispatchEvent('pointerdown');
+  assert.equal(await stage.getAttribute('data-cp-resting'),null);
+});
+
+test('scroll bursts defer usage layout and virtualized turn scans and flush the newest values',async t=>{
+  const page=await usageFixture(t);
+  const stats=await page.evaluate(async()=>{
+    const rail=document.querySelector('[data-app-action-timeline-scroll]'),ring=document.querySelector('#ring');
+    const root=document.createElement('article');
+    root.setAttribute('data-turn-transcript','');
+    rail.prepend(root);
+    const frame=()=>new Promise(requestAnimationFrame);
+    await frame();await frame();
+    let reads=0,queries=0;
+    const rect=ring.getBoundingClientRect.bind(ring);
+    ring.getBoundingClientRect=()=>{reads++;return rect()};
+    for(let i=0;i<12;i++){
+      rail.dispatchEvent(new Event('scroll'));
+      const node=document.createElement('div');
+      node.innerHTML='<div data-user-message-bubble>fixture</div>';
+      const find=node.querySelector.bind(node);
+      node.querySelector=s=>{queries++;return find(s)};
+      root.append(node);
+      report({cached:800+i*10});
+      ring.setAttribute('aria-label','Context usage: '+(70+i)+'%');
+      await frame();
+    }
+    return {reads,queries};
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-cache b')?.textContent==='91%');
+  assert.equal(await page.locator('.cp-usage-context b').textContent(),'81%');
+  assert.deepEqual(stats,{reads:0,queries:0});
+});
+
+test('fast sidebar sweeps hold only adaptive effects, respect opt-outs and leave the selected row intact',async t=>{
+  const {page,update}=await playingPaper(t,{...workSettings,adaptiveFps:true,freezeOnScroll:true});
+  const sweep=()=>page.evaluate(()=>{
+    const nav=document.querySelector('aside'),pet=document.getElementById('codex-prism-mascot-host');
+    nav.setAttribute('data-sidebar-navigation-root','');
+    nav.innerHTML='<div class="sidebar-item" data-app-action-sidebar-thread-selected="true"></div><div class="sidebar-item"></div>';
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const blur=()=>getComputedStyle(box).backdropFilter;
+    const before=blur();
+    const move=(row,y)=>row.dispatchEvent(new PointerEvent('pointermove',{clientX:65,clientY:y,bubbles:true,pointerType:'mouse'}));
+    move(nav.firstElementChild,90);
+    move(nav.lastElementChild,148);
+    return [document.querySelector('video').paused,pet.hasAttribute('data-cp-scroll-hold'),before===blur(),
+      nav.firstElementChild.dataset.appActionSidebarThreadSelected];
+  });
+  const settle=()=>page.waitForFunction(()=>!document.querySelector('[data-cp-scroll-hold]')&&!document.querySelector('video').paused);
+  assert.deepEqual(await sweep(),[true,true,true,'true']);
+  await settle();
+  await update({freezeOnScroll:false});
+  assert.deepEqual(await sweep(),[false,true,true,'true']);
+  await settle();
+  await update({freezeOnScroll:true,adaptiveFps:false});
+  assert.deepEqual(await sweep(),[false,false,true,'true']);
+});
+
+test('an overdue scroll timer waits for actual frames, accepts fresh input and cleans up on disposal',async t=>{
+  const page=await scrollFixture(t);
+  const held=await page.evaluate(async()=>{
+    const rail=document.querySelector('[data-app-action-timeline-scroll]');
+    const scroll=()=>rail.dispatchEvent(new Event('scroll'));
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const active=()=>!!document.querySelector('[data-cp-scrolling]');
+    const raf=window.requestAnimationFrame;
+    try{
+      window.requestAnimationFrame=()=>987654;
+      scroll();
+      await wait(335);
+      const stalled=active();
+      scroll();
+      await wait(335);
+      const extended=active();
+      await wait(460);
+      return [stalled,extended,!active()];
+    }finally{window.requestAnimationFrame=raf;}
+  });
+  assert.deepEqual(held,[true,true,true]);
+  await page.evaluate(()=>{
+    document.querySelector('[data-app-action-timeline-scroll]').dispatchEvent(new Event('scroll'));
+    window.__codexPrismDispose();
+  });
+  await page.waitForTimeout(380);
+  assert.equal(await page.locator('[data-cp-scroll-hold],[data-cp-scrolling],#codex-prism-mascot-host').count(),0);
+});
+
+test('navigation scroll freezes only the wallpaper, without disturbing the editor',async t=>{
+  const {page,video,update}=await playingPaper(t);
+  const nav=page.locator('aside');
+  await nav.evaluate(n=>n.setAttribute('data-app-action-sidebar-scroll',''));
+  const scroll=()=>nav.dispatchEvent('scroll');
+  await scroll();
+  assert.equal(await video.evaluate(v=>v.paused),true);
+  assert.equal(await page.locator('[data-cp-scrolling]').count(),0);
+  await page.waitForFunction(()=>!document.querySelector('video').paused);
+  await update({freezeOnScroll:false});
+  await scroll();
+  assert.equal(await video.evaluate(v=>v.paused),false);
+});
+
+test('fast thread traversal leaves no lingering highlight on previous rows',async t=>{
+  const page=await threadRows(t);
+  await hostPatch(page,{themeMode:'dark',motionLevel:'smooth',reduceCodexMotion:false});
+  const row=page.locator('#sidebar .sidebar-item').first();
+  await row.locator('.thread-title').hover();
+  await page.waitForTimeout(300);
+  await page.mouse.move(500,400);
+  assert.equal(await row.evaluate(n=>getComputedStyle(n).backgroundColor),transparent);
+});
+
+test('cached sidebar surfaces cannot steal glass or shift fixed popovers',async t=>{
+  const page=await fixture(t,{themeMode:'dark',wallpaper:{enabled:true,scene:'aurora',panelAlpha:56}},workspace);
+  const metrics=()=>page.locator('#sidebar').evaluate(side=>{
+    const pop=side.querySelector('#pop').getBoundingClientRect();
+    const layers=[side,...side.querySelectorAll('*')].filter(n=>n.checkVisibility()).flatMap(n=>
+      [null,'::before','::after'].map(p=>getComputedStyle(n,p)).filter(s=>s.backdropFilter.includes('blur(18px)')));
+    return [layers.length,Math.round(pop.y),Math.round(innerWidth-pop.right)];
+  });
+  await page.locator('#sidebar').evaluate(side=>side.insertAdjacentHTML('beforeend',
+    '<div hidden data-app-shell-left-panel-appearance><div data-sidebar-navigation-root></div></div>'+
+    '<div id="pop" style="position:fixed;top:100px;right:10px;width:30px;height:30px"></div>'));
+  assert.deepEqual(await metrics(),[1,100,10]);
+  await page.locator('#sidebar [hidden]').evaluate(el=>el.remove());
+  assert.deepEqual(await metrics(),[1,100,10]);
+  assert.deepEqual((await page.evaluate(inspectPrismLayout)).issues,[]);
+});
+
+test('layout probe catches zero blur, lost tint and a renamed navigation container',async t=>{
+  const page=await fixture(t,{themeMode:'dark',wallpaper:{enabled:true,scene:'aurora',panelAlpha:56}},workspace);
+  const style=await page.addStyleTag({content:'#root #sidebar,#root #sidebar::before {backdrop-filter:blur(0px)!important;background:transparent!important}'});
+  assert.deepEqual((await page.evaluate(inspectPrismLayout)).issues,['sidebarBlur','sidebarTint']);
+  await style.evaluate(n=>n.remove());
+  await page.locator('#sidebar').evaluate(e=>e.outerHTML=e.outerHTML.replaceAll('aside','section'));
+  assert.deepEqual((await page.evaluate(inspectPrismLayout)).issues,['sidebarSurface']);
+});
+
+test('pinned panel follows a hidden then revealed header and ignores transparent cached pages',async t=>{
+  const page=await fixture(t,{keepOpen:true,dockWidth:424,motionLevel:'off'},workspace);
+  await page.setViewportSize({width:1082,height:740});
+  const check=async()=>{
+    await page.waitForFunction(()=>document.querySelector('main header').getBoundingClientRect().right===680,null,{timeout:1800});
+    await page.locator('#root main header button').click({trial:true,timeout:1500});
+    assert.deepEqual((await page.evaluate(inspectPrismLayout)).issues,[]);
+  };
+  await page.keyboard.press('Alt+Shift+p');
+  await check();
+  for(const replace of [false,true]){
+    await page.locator('#root main header').evaluate(h=>{
+      h.hidden=true;
+    });
+    await page.waitForFunction(()=>!document.querySelector('main header[data-cp-fixed-title]'),null,{timeout:1800});
+    if(replace)await page.locator('main header').evaluate(h=>h.replaceWith(h.cloneNode(true)));
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    await page.locator('main header').evaluate(h=>h.hidden=false);
+    await check();
+  }
+  await page.locator('#root section').evaluate(n=>{
+    n.style.cssText='opacity:0;pointer-events:none';
+    n.removeAttribute('data-app-shell-active-page'); n.hidden=false;
+  });
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await check();
+});
+
+test('update card distinguishes local preview from released UI and explains legacy failures',async t=>{
+  const page=await fixture(t,{language:'zh-CN',dockWidth:380,motionLevel:'off'});
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=system]').click();
+  const card=page.locator('.update-card');
+  const report=async(phase,extra={})=>{
+    await page.evaluate(s=>window.__codexPrismUpdateState(s),{current:BASE_VERSION,phase,...extra});
+    assert.equal(await card.evaluate(c=>c.scrollWidth<=c.clientWidth+1),true);
+    return card.innerText();
+  };
+  const local=await report('current',{published:'0.2.2',base:BASE_VERSION});
+  assert.match(local,/本机.*高于.*0\.2\.2/);
+  assert.doesNotMatch(local,/正在使用最新正式版/);
+  for(const [phase,re] of [['timeout',/超时/],['denied',/拒绝/],['network',/GitHub/],['rate',/限制/],['download',/下载/]]){
+    assert.match(await report(phase),re);
+    assert.equal(await card.getByRole('button',{name:'检查更新'}).isEnabled(),true);
+  }
+  assert.match(await report('installed',{base:'0.2.0'}),/后台.*0\.2\.0/);
+  assert.doesNotMatch(await report('current'),/undefined|null/);
+});
+
 test('hidden windows release renderers, restore once and respect the opt-out',async t=>{
   const page=await fixture(t,workSettings);
   const hidden=flag=>page.evaluate(value=>{
@@ -1011,7 +2832,8 @@ test('hidden windows release renderers, restore once and respect the opt-out',as
   for(let i=0;i<2;i++){
     await hidden(true);assert.deepEqual(await count(),[0,0,0,1]);
     assert.equal(await page.locator('.cp-prism-rim-cv,.cp-task-flow,#codex-prism-task-island').count(),0);
-    assert.equal(await page.locator('#codex-prism-mascot-host canvas').evaluateAll(items=>items.every(canvas=>canvas.width===0)),true);
+    assert.equal(await page.locator('#codex-prism-mascot-host canvas').evaluateAll(items=>
+      items.length>0 && items.every(canvas=>canvas.width===0 && canvas.height===0)),true);
     await hidden(false);assert.deepEqual(await count(),[1,1,1,1]);
     assert.equal(await page.locator('#codex-prism-task-island').count(),1);
     assert.equal(await page.locator('.cp-task-flow').count(),0);
@@ -1022,6 +2844,32 @@ test('hidden windows release renderers, restore once and respect the opt-out',as
   await page.evaluate(()=>window.__codexPrismDispose());
   await hidden(true);await hidden(false);
   assert.deepEqual(await count(),[0,0,0,0]);
+});
+
+test('a rim rescan reuses its geometry and clears the canvas on pointerleave',async t=>{
+  const settings=normalizeConfig({motionLevel:'ultra',intensity:80,mascot:{enabled:false}});
+  const page=await fixture(t,settings);
+  const box=await page.locator('[data-composer-surface-variant]').boundingBox();
+  await page.mouse.move(box.x+40,box.y+2);
+  await page.waitForSelector('.cp-prism-rim-cv',{state:'visible',timeout:2400});
+  const result=await page.evaluate(async cfg=>{
+    const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    await settle();
+    const cv=document.querySelector('.cp-prism-rim-cv'), query=document.querySelectorAll;
+    let scans=0;
+    document.querySelectorAll=function(s){
+      if(s==='[data-codex-prism-prism-box="1"]')scans++;
+      return query.call(this,s);
+    };
+    try {
+      window.__codexPrismApplyHostState(cfg,false);
+      await settle();
+      return {scans,lit:cv.isConnected && cv.style.display!=='none'};
+    } finally { document.querySelectorAll=query; }
+  },settings);
+  assert.deepEqual(result,{scans:1,lit:true});
+  await page.locator('html').dispatchEvent('pointerleave');
+  await page.waitForSelector('.cp-prism-rim-cv',{state:'hidden',timeout:2400});
 });
 
 test('long conversations bound bubble queries and keep native scroll height and selection',async t=>{
@@ -1252,6 +3100,18 @@ async function playingPaper(t,overrides={}) {
   const scroll=()=>page.locator('[data-app-action-timeline-scroll]').dispatchEvent('scroll');
   return {page,video,scroll,update};
 }
+
+test('zero blur releases the wallpaper filter without replacing the playing video',async t=>{
+  const {video,update}=await playingPaper(t,{smartVideo:false});
+  const original=await video.elementHandle();
+  const src=await video.evaluate(v=>v.src);
+  for(const blur of [0,24,0]){
+    await update({wallpaper:normalizeConfig({wallpaper:{...SPECTRUM,enabled:true,pauseOnBlur:false,blur}}).wallpaper});
+    assert.deepEqual(await video.evaluate((v,first)=>[
+      v===first,v.src,v.paused,v.playbackRate,getComputedStyle(v).filter
+    ],original),[true,src,false,1,blur?'blur(24px)':'none']);
+  }
+});
 
 test('scroll freeze holds the current frame and resumes the same video even with lightweight optics',async t=>{
   const {page,video,scroll,update}=await playingPaper(t,{performanceMode:true});
@@ -1565,12 +3425,52 @@ test('menu triggers and portals leave pointer optics still, then release them on
   assert.equal(await light(),'320px');
 });
 
+test('shortcut icon card offers a standalone tool on older hosts and only sends a trusted local repair on capable hosts',async t=>{
+  const page=await fixture(t,{language:'zh-CN',dockWidth:380});
+  page.setDefaultTimeout(3000);
+  await page.setViewportSize({width:920,height:600});
+  const requests=[];
+  page.on('request',request=>requests.push(request.url()));
+  await page.evaluate(()=>{
+    window.actions=[];
+    window.__codexPrismHostCall=s=>actions.push(JSON.parse(s));
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async s=>{window.copied=s;}}});
+  });
+  const state=iconRepair=>page.evaluate(s=>window.__codexPrismUpdateState(s),{phase:'idle',current:BASE_VERSION,iconRepair});
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=system]').click();
+  const card=page.locator('.shortcut-card');
+  await state('unsupported');
+  assert.equal(await card.count(),0);
+  await state(undefined);
+  const url='https://github.com/XiGuaOhh/codex-prism/releases/download/v0.3.3/Repair-Prism-Icon.cmd';
+  assert.equal(await card.getByRole('link',{name:'下载修复工具'}).getAttribute('href'),url);
+  await card.getByRole('button',{name:'复制下载链接'}).click();
+  assert.equal(await page.evaluate(()=>window.copied),url);
+  assert.deepEqual(await page.evaluate(()=>actions),[]);
+  await state('ready');
+  assert.equal(await card.locator('a').count(),0);
+  const fix=card.getByRole('button',{name:'修复图标'});
+  await fix.evaluate(b=>{b.click();b.onclick({isTrusted:true,currentTarget:b})});
+  assert.deepEqual(await page.evaluate(()=>actions),[]);
+  await fix.click();
+  const {UPDATE_ACCESS}=await import('../src/runtime/bundle-compiler.mjs');
+  assert.deepEqual(await page.evaluate(()=>actions),[{type:'repairShortcutIcon',access:UPDATE_ACCESS}]);
+  assert.equal(await card.locator('button').isDisabled(),true);
+  for(const [value,expected] of [['repaired',/已修复/],['current',/已使用/],['custom',/自定义/],['missing',/未找到/],['failed',/失败/]]){
+    await state(value);
+    assert.match(await card.getByRole('status').textContent(),expected);
+    assert.ok(await card.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  }
+  assert.equal(await fix.isEnabled(),true);
+  assert.deepEqual(requests,[]);
+});
+
 test('the System card checks only on trusted clicks, confirms updates and can roll back without a page reload',async t=>{
   const page=await fixture(t,{language:'zh-CN',dockWidth:380});
   page.setDefaultTimeout(4800);
-  const {UI_PARTS,UPDATE_ACCESS,BASE_VERSION}=await import('../src/runtime/bundle-compiler.mjs');
-  const fs=await import('node:fs');
-  const files=Object.fromEntries(UI_PARTS.map(name=>[name,fs.readFileSync(new URL('../src/runtime/'+name,import.meta.url),'utf8')]));
+  const {UPDATE_ACCESS}=await import('../src/runtime/bundle-compiler.mjs');
+  const files=uiSources();
   const version='8001.0.1',bytes=835205;
   const requests=[];
   page.on('request',req=>requests.push(req.url()));
@@ -1862,23 +3762,97 @@ test('Dot wallpaper reaches the anchored header and the 16px space under the edi
   }
 });
 
+if(previousCompiler) test('26.1212 sidebar and dock update and roll back on the previous host',async t=>{
+  assert.deepEqual(previousCompiler.UI_PARTS,UI_PARTS);
+  const cfg={keepOpen:true,motionLevel:'off',wallpaper:{enabled:true,scene:'aurora'},mascot:{enabled:false}};
+  const compile=previousCompiler.compileRuntimeBundle;
+  const page=await fixture(t,cfg,workspace,compile);
+  const original=await page.evaluate(inspectPrismLayout);
+  const apply=async ui=>{
+    const {script}=compile(cfg,ui);
+    await page.evaluate(source=>Function('location',source)({protocol:'app:',host:'-',pathname:'/index.html',search:''}),script);
+    await page.waitForSelector('html[data-codex-prism-wallpaper="1"]');
+    assert.equal(await page.locator('#codex-prism-dock-host').count(),1);
+    assert.equal(await page.locator('#codex-prism-styles').count(),1);
+  };
+  await apply({version:BASE_VERSION,files:uiSources()});
+  await page.keyboard.press('Alt+Shift+p');
+  await page.waitForSelector('#root main header[data-cp-fixed-title]',{timeout:3000});
+  assert.deepEqual((await page.evaluate(inspectPrismLayout)).issues,[]);
+  await apply(null);
+  assert.deepEqual(await page.evaluate(inspectPrismLayout),original);
+});
+
+test('Usage switches and cache scope sync on an old UI host, survive rollback and migrate only display preferences',async t=>{
+  const cfg=normalizeConfig({language:'zh-CN',motionLevel:'off',mascot:{enabled:false}});
+  const legacy={...cfg};
+  for(const key of ['cacheHitRate','outputTps','contextCapsule','cacheScope','hideNativeRing'])delete legacy[key];
+  const ui={version:BASE_VERSION,files:uiSources()};
+  const old=previousCompiler && previousCompiler.BASE_VERSION.startsWith('0.2.') ? previousCompiler : null;
+  const preview=old ? old.compileRuntimeBundle(legacy,ui).script :
+    compileRuntimeBundle(cfg,ui).script.replace('const initial = '+JSON.stringify(cfg)+';',()=> 'const initial = '+JSON.stringify(legacy)+';');
+  const ctx=await browser.newContext();
+  t.after(()=>ctx.close());
+  await ctx.route('**/*',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
+  const pages=await Promise.all([ctx.newPage(),ctx.newPage()]);
+  const [main,second]=pages;
+  const open=async (p,source)=>{
+    await p.evaluate(src=>{
+      window.patches=[];
+      window.__codexPrismHostCall=raw=>{
+        const message=JSON.parse(raw);
+        if(message.type==='patchConfig')window.patches.push(message.patch);
+      };
+      Function('location',src)({protocol:'app:',host:'-',pathname:location.pathname,search:''});
+    },source);
+    await p.waitForSelector('#codex-prism-dock-host',{state:'attached'});
+    await p.keyboard.press('Alt+Shift+p');
+    await p.locator('[data-tab=appearance]').click();
+  };
+  for(const [index,p] of pages.entries()){
+    p.setDefaultTimeout(4500);
+    await p.goto('https://prism.invalid/'+(index?'detached-window':'index')+'.html');
+    await open(p,preview);
+  }
+  const toggle=(p,name)=>p.getByRole('switch',{name,exact:true});
+  const prefs={cacheHitRate:false,contextCapsule:true,outputTps:true,cacheScope:'request'};
+  await toggle(main,'隐藏原生上下文圆环').click();
+  await second.locator('[aria-label="隐藏原生上下文圆环"][aria-checked="true"]').waitFor({state:'attached'});
+  assert.equal(await second.evaluate(()=>localStorage.getItem('codex-prism:ring-v1')),'1');
+  await main.getByRole('button',{name:'本次请求',exact:true}).click();
+  await second.locator('[aria-label="本次请求"][aria-pressed="true"]').waitFor({state:'attached'});
+  await toggle(main,'缓存命中率').click();
+  await second.locator('[aria-label="缓存命中率"][aria-checked="false"]').waitFor({state:'attached'});
+  assert.deepEqual(await main.evaluate(()=>window.patches),[]);
+  assert.deepEqual(await main.evaluate(()=>JSON.parse(localStorage.getItem('codex-prism:usage-v1'))),prefs);
+  if(old){
+    await open(main,old.compileRuntimeBundle(legacy).script);
+    assert.equal(await toggle(main,'缓存命中率').count(),0);
+  }
+  await main.reload();
+  await open(main,preview);
+  assert.equal(await toggle(main,'缓存命中率').getAttribute('aria-checked'),'false');
+  await main.evaluate(()=>localStorage.setItem('codex-prism:usage-v1',JSON.stringify({
+    ...JSON.parse(localStorage.getItem('codex-prism:usage-v1')),enabled:false,outputTokens:42})));
+  await main.reload();
+  await open(main,compileRuntimeBundle(cfg).script);
+  assert.equal(await toggle(main,'缓存命中率').getAttribute('aria-checked'),'false');
+  await toggle(main,'上下文胶囊').click();
+  assert.deepEqual(await main.evaluate(()=>window.patches),[{...prefs,contextCapsule:false,hideNativeRing:true}]);
+  assert.equal(await main.evaluate(()=>localStorage.getItem('codex-prism:ring-v1')),null);
+  assert.equal(await main.evaluate(()=>localStorage.getItem('codex-prism:usage-v1')),null);
+});
+
 test('v0.2.0 host accepts updated UI sources, keeps choices through sync, rollback and full installation',async t=>{
-  const {UI_PARTS}=await import('../src/runtime/bundle-compiler.mjs');
-  const files=Object.fromEntries(UI_PARTS.map(name=>[name,fs.readFileSync(new URL('../src/runtime/'+name,import.meta.url),'utf8')]));
   const cfg=normalizeConfig({language:'zh-CN',themeMode:'dark',motionLevel:'off',
     mascot:{species:'dragon',group:'solo',enabled:true,winter:true}});
   const legacy=structuredClone(cfg);
-  for(const k of ['dotBackground','immersiveTitle','titleStyle'])delete legacy[k];
+  for(const k of ['dotBackground','immersiveTitle','titleStyle','contextCapsule','cacheHitRate','outputTps','cacheScope'])delete legacy[k];
   for(const k of ['customTeam','lineup','winterPets','snow'])delete legacy.mascot[k];
   // CI can supply an unpacked v0.2.0 ZIP. A plain checkout exercises the
-  // same renderer entry points with the seven extra settings removed.
-  const old=process.env.PRISM_PREVIOUS_DIR;
-  const compiler=old ? await import(pathToFileURL(path.join(old,'src/runtime/bundle-compiler.mjs')).href) : null;
-  if(compiler){
-    assert.equal(compiler.BASE_VERSION,'0.2.0');
-    assert.deepEqual(compiler.UI_PARTS,UI_PARTS);
-  }
-  const update={version:'0.2.1',files};
+  // same renderer entry points without the newer settings.
+  const compiler=previousCompiler?.BASE_VERSION==='0.2.0' ? previousCompiler : null;
+  const update={version:BASE_VERSION,files:uiSources()};
   const script=compiler ? compiler.compileRuntimeBundle(legacy,update).script :
     compileRuntimeBundle(cfg,update).script.replace('const initial = '+JSON.stringify(cfg)+';',()=> 'const initial = '+JSON.stringify(legacy)+';');
   assert.ok(script.includes('const initial = '+JSON.stringify(legacy)+';'));
@@ -1997,12 +3971,13 @@ for(const habitat of ['auto','lantern']) test('Desktop visibility preserves the 
     }
     const current=document.querySelector('#codex-prism-mascot-host');
     const tops=[...current.querySelectorAll('[data-mascot-id]')].map(el=>el.getBoundingClientRect().top);
+    const canvases=[...current.querySelectorAll('[data-mascot-id] canvas')];
     return {
       before, fading:prop.getAnimations().length>0,
       sameStage:current===stage,
       sameProp:current.querySelector('.cp-rig-habitat-prop')===prop,
       stacked:Math.max(...tops)-Math.min(...tops)>10,
-      painted:[...current.querySelectorAll('[data-mascot-id] canvas')].every(canvas=>canvas.width>0),
+      painted:canvases.length>=4 && canvases.every(canvas=>canvas.width>0 && canvas.height>0),
     };
   });
   const {before,...state}=result;
@@ -2076,5 +4051,657 @@ test('Full install drops pending preferences on reset in either storage and host
       return [first,last];
     },{script,cfg,hostFirst});
     assert.deepEqual(result,['mist','veil']);
+  }
+});
+
+for (const placement of ['home','thread']) {
+  test('Single-line '+placement+' keeps the smooth caret centered despite forced child height',async t=>{
+    const markup=html.replace('data-composer-placement="thread"','data-composer-placement="'+placement+'"')
+      .replace('data-composer-surface-variant="default"','data-composer-surface-variant="default" data-composer-layout="single-line"')
+      .replace('data-composer-input-layout data-rich-text-layout class','data-composer-input-layout="single-line" data-rich-text-layout="single-line" class')
+      .replace('<p><br></p>','<p class="placeholder" data-placeholder="询问 ChatGPT"><br class="ProseMirror-trailingBreak"></p>')
+      .replace('</style>',`
+        [data-composer-surface-variant]{min-height:0;height:44px;padding:0;display:flex;align-items:center}
+        [data-rich-text-layout]{width:100%;display:flex;height:20px}
+        [data-composer-placement="thread"] [data-rich-text-layout]{height:36px}
+        [data-composer-placement="thread"] [data-rich-text-layout]>*{padding-block:8px}
+        [data-rich-text-layout]>*{flex:1;height:100%!important;min-height:0!important;overflow:hidden}
+        .ProseMirror p{position:relative}
+        .placeholder::before{content:attr(data-placeholder);position:absolute;inset:0 0 auto}
+      </style>`);
+    const page=await fixture(t,{motionLevel:'ultra',smoothCaret:true},markup);
+    await page.locator('.ProseMirror').click();
+    await page.waitForSelector('[data-codex-prism-caret-visible]',{timeout:2400});
+    await caret(page);
+    const geometry=await page.evaluate(()=>{
+      const line=document.querySelector('.ProseMirror p').getBoundingClientRect();
+      const mark=document.querySelector('[data-codex-prism-caret-visible]').getBoundingClientRect();
+      return [line.height,mark.height,mark.top-line.top,line.bottom-mark.bottom];
+    });
+    assert.deepEqual(geometry,[20,14,3,3]);
+  });
+}
+
+test('Smooth caret follows the empty single-line placeholder, not the wrapper or toolbar height',async t=>{
+  const markup=html.replace('data-rich-text-layout class','data-rich-text-layout="single-line" class')
+    .replace('data-composer-surface-variant="default"','data-composer-surface-variant="default" data-composer-layout="single-line"')
+    .replace('<p><br></p>','<p class="placeholder" data-placeholder="询问 ChatGPT"><br class="ProseMirror-trailingBreak"></p>')
+    .replace('</style>',`
+      [data-composer-surface-variant]{min-height:0;height:44px;padding:0 14px;display:flex;align-items:center}
+      [data-rich-text-layout]{--composer-editor-min-height:20px;width:100%}
+      .ProseMirror{min-height:20px;font:26px/32px system-ui}
+      .ProseMirror p{position:relative;white-space:pre;overflow:hidden;font:14px/20px system-ui}
+      .placeholder::before{content:attr(data-placeholder);position:absolute;inset:0 0 auto}
+    </style>`);
+  const page=await fixture(t,{motionLevel:'smooth',smoothCaret:true},markup);
+  const editor=page.locator('.ProseMirror');
+  const read=async()=>{
+    await page.waitForSelector('[data-codex-prism-caret-visible]',{timeout:2400});
+    await caret(page);
+    return editor.evaluate(e=>{
+      const box=e.closest('[data-composer-surface-variant]').getBoundingClientRect();
+      const r=e.parentElement.querySelector('.cp-smooth-caret').getBoundingClientRect();
+      return [r.height,r.top-box.top,box.bottom-r.bottom];
+    });
+  };
+  await editor.click();
+  assert.deepEqual(await read(),[14,15,15]);
+  await page.keyboard.insertText('字');
+  await page.keyboard.press('Backspace');
+  assert.deepEqual(await read(),[14,15,15]);
+  await editor.evaluate(e=>{
+    e.blur();
+    e.style.font='14px/20px system-ui';
+    e.parentElement.style.setProperty('--composer-editor-min-height','26px');
+    const box=e.closest('[data-composer-surface-variant]');
+    document.body.append(box);
+    e.focus();
+  });
+  assert.deepEqual(await read(),[14,15,15]);
+  assert.equal((await caret(page)).native,transparent);
+});
+
+const heatHome=rippleHome.replace('class="host-footer"','style="margin:100px auto 0;max-width:768px"')
+  .replace('</main>','<div data-home-below-composer></div></main>');
+async function enableHeat(page){
+  page.setDefaultTimeout(8000);
+  await page.keyboard.press('Alt+Shift+p');
+  const tab=page.locator('[data-tab=appearance]');
+  if(await tab.getAttribute('aria-current')!=='page')await tab.click();
+  await page.getByRole('switch',{name:'记录每日 Token 用量'}).click();
+  await page.keyboard.press('Alt+Shift+p');
+  // Linux Chromium can finish the click before the heatmap elects its writer.
+  await page.waitForFunction(async () => (await navigator.locks.query()).held
+    .some(lock => lock.name.startsWith('codex-prism:heat:')));
+}
+const heatReport=(page,id,total,last,extra={})=>page.evaluate(({id,total,last,extra})=>{
+  const usage=n=>({inputTokens:n-5,outputTokens:5,cachedInputTokens:3,reasoningOutputTokens:2});
+  window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,
+    data:{type:'mcp-notification',method:'thread/tokenUsage/updated',hostId:'local',params:{threadId:id,turnId:'private-turn',
+      tokenUsage:{total:usage(total),last:last==null?null:usage(last)},...extra}}}));
+},{id,total,last,extra});
+const heatPanel='#codex-prism-heatmap';
+const heatWait=(page,n)=>page.waitForFunction(n=>document.querySelector('#codex-prism-heatmap [data-total]')?.dataset.total===String(n),n,{timeout:4000});
+test('heatmap requires opt-in, counts only new tokens and never copies IDs or text to storage',async t=>{
+  const open=await taskWindows(t,heatHome);
+  const p=await open('index');
+  await heatReport(p,'not-tracked',1000,60);
+  assert.equal(await p.locator(heatPanel).count(),0);
+  assert.equal(await p.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('heat'))),false);
+  await enableHeat(p);
+  await heatWait(p,0);
+  await heatReport(p,'private-id',9000,35,{text:'never-store-this'});
+  await heatReport(p,'private-id',9000,35);
+  await heatReport(p,'private-id',9040,40);
+  await heatReport(p,'private-id',9010,10);
+  await heatReport(p,'other-private',700,null);
+  await heatReport(p,'other-private',740,40);
+  await heatWait(p,115);
+  const panel=p.locator(heatPanel);
+  assert.equal(await panel.locator('[data-active]').textContent(),'1');
+  assert.equal(await panel.locator('[data-sessions]').textContent(),'2');
+  await p.waitForFunction(()=>!!localStorage.getItem('codex-prism:heat-days-v1'));
+  assert.doesNotMatch(await p.evaluate(()=>JSON.stringify([localStorage,sent])),/private|never-store|not-tracked/);
+  const daily=await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-prism:heat-days-v1')));
+  assert.deepEqual(Object.values(daily),[[115,2]]);
+  assert.match(Object.keys(daily)[0],/^\d{4}-\d\d-\d\d$/);
+  await p.evaluate(()=>document.querySelector('[data-composer-placement]').dataset.composerPlacement='thread');
+  await panel.waitFor({state:'detached'});
+  await p.evaluate(()=>document.querySelector('[data-composer-placement]').dataset.composerPlacement='home');
+  await heatWait(p,115);
+});
+
+test('heatmap merges overlapping and detached-only reports exactly once and clears every window',async t=>{
+  const open=await taskWindows(t,heatHome);
+  const a=await open('index'),b=await open('detached-window');
+  await enableHeat(a);
+  await heatWait(b,0);
+  await Promise.all([a,b].map(p=>heatReport(p,'private-thread',1200,120)));
+  await heatReport(b,'private-thread',1260,60);
+  await heatReport(a,'private-a',700,25);
+  await heatReport(b,'private-b',200,30);
+  await Promise.all([a,b].map(p=>heatWait(p,235)));
+  await b.waitForTimeout(400);
+  for(const p of [a,b]){
+    assert.equal(await p.locator(heatPanel+' [data-total]').getAttribute('data-total'),'235');
+    assert.equal(await p.locator(heatPanel+' [data-sessions]').textContent(),'3');
+    assert.doesNotMatch(await p.evaluate(()=>JSON.stringify([localStorage,sent])),/private-thread|private-a|private-b|private-turn/);
+  }
+  await a.close();
+  await heatReport(b,'private-thread',1300,40);
+  await heatWait(b,275);
+  await b.keyboard.press('Alt+Shift+p');
+  const tab=b.locator('[data-tab=appearance]');
+  if(await tab.getAttribute('aria-current')!=='page')await tab.click();
+  await b.getByRole('button',{name:'清空记录'}).click();
+  await b.getByRole('button',{name:'确认清空'}).click();
+  await heatWait(b,0);
+  await b.waitForTimeout(400);
+  assert.equal(await b.evaluate(()=>localStorage.getItem('codex-prism:heat-days-v1')),null);
+  await b.getByRole('switch',{name:'记录每日 Token 用量'}).click();
+  await b.locator(heatPanel).waitFor({state:'detached'});
+  await heatReport(b,'private-b',700,500);
+  await b.waitForTimeout(350);
+  assert.equal(await b.evaluate(()=>localStorage.getItem('codex-prism:heat-days-v1')),null);
+});
+
+test('home heatmap filters by local calendar days and shows exact accessible tooltips at narrow widths',async t=>{
+  const open=await taskWindows(t,heatHome),p=await open('index');
+  const setDate=(month,day)=>p.clock.setFixedTime(new Date(2026,month-1,day,12));
+  await setDate(10,2);await enableHeat(p);
+  await heatReport(p,'A',50,50);await heatWait(p,50);
+  await setDate(11,30);await heatReport(p,'A',200,150);await heatWait(p,200);
+  await setDate(12,18);await heatReport(p,'B',9000,1000);await heatWait(p,1200);
+  const panel=p.locator(heatPanel);
+  assert.equal(await panel.locator('[data-active]').textContent(),'3');
+  await panel.getByRole('button',{name:'近 7 天'}).click();
+  await heatWait(p,1000);
+  await panel.getByRole('button',{name:'近 30 天'}).click();
+  await heatWait(p,1150);
+  assert.equal(await panel.locator('[data-active]').textContent(),'2');
+  await panel.getByRole('button',{name:'全部'}).click();
+  await heatWait(p,1200);
+  const today=panel.locator('[data-day="2026-12-18"]');
+  await today.hover();
+  assert.match(await panel.locator('output').innerText(),/12.*18.*1,000/);
+  await today.focus();await p.keyboard.press('ArrowUp');
+  assert.match(await panel.locator('output').innerText(),/12.*17.*0/);
+  await p.setViewportSize({width:660,height:700});
+  assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth));
+  await p.evaluate(()=>window.__codexPrismDispose());
+  assert.equal(await panel.count(),0);
+});
+
+test('heatmap drops expired days, survives hidden cards and excludes paused usage after restart',async t=>{
+  const open=await taskWindows(t,heatHome);
+  const p=await open('index');
+  await p.clock.setFixedTime(new Date(2025,0,4,12));
+  await enableHeat(p);
+  await heatReport(p,'old',55,55);await heatWait(p,55);
+  await p.keyboard.press('Alt+Shift+p');
+  await p.getByRole('switch',{name:'首页显示热力图'}).click();
+  await p.locator(heatPanel).waitFor({state:'detached'});
+  await p.clock.setFixedTime(new Date(2026,2,4,12));
+  await heatReport(p,'new',120,120);
+  await p.waitForFunction(()=>localStorage.getItem('codex-prism:heat-days-v1')?.includes('2026-03-04'));
+  const data=await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-prism:heat-days-v1')));
+  assert.deepEqual(data,{'2026-03-04':[120,1]});
+  await p.getByRole('switch',{name:'首页显示热力图'}).click();
+  await heatWait(p,120);
+  await p.getByRole('switch',{name:'记录每日 Token 用量'}).click();
+  await heatReport(p,'new',5100,50);
+  await p.close();
+  const again=await open('index');
+  await again.clock.setFixedTime(new Date(2026,2,4,13));
+  assert.equal(await again.locator(heatPanel).count(),0);
+  await enableHeat(again);await heatWait(again,120);
+  await heatReport(again,'new',5140,40);
+  await heatWait(again,160);
+});
+
+test('home heatmap sits above the project rail with clearance for pets and never covers the input',async t=>{
+  const markup=heatHome.replace('<div data-home-footer><div data-thread-composer-backdrop>',
+    '<div data-home-footer style="display:flex;flex-direction:column;gap:8px"><div data-home-feed-composer style="display:contents">')
+    .replace('<div data-composer-placement="home">','<div data-composer-placement="home"><div data-composer-utility-rail style="height:40px">Projects</div>')
+    .replace('<div data-home-below-composer></div>','<div data-home-below-composer><div data-placement="below-composer"></div></div>');
+  const open=await taskWindows(t,markup);
+  const page=await open('index');
+  await enableHeat(page);await heatWait(page,0);
+  for(const width of [1082,740,1380]){
+    await page.setViewportSize({width,height:747});
+    const result=await page.evaluate(()=>{
+      const rect=sel=>document.querySelector(sel).getBoundingClientRect();
+      const map=rect('#codex-prism-heatmap'),rail=rect('[data-composer-utility-rail]'),editor=rect('[data-composer-surface-variant]');
+      return {gap:rail.top-map.bottom,left:map.left-editor.left,right:map.right-editor.right,top:map.top,
+        visible:editor.bottom<=innerHeight,duplicates:document.querySelectorAll('#codex-prism-heatmap').length};
+    });
+    assert.ok(result.gap>=36 && result.gap<64 && result.top>=0 && result.visible,JSON.stringify(result));
+    assert.ok(Math.abs(result.left)<1 && Math.abs(result.right)<1 && result.duplicates===1,JSON.stringify(result));
+  }
+});
+
+// The desktop integration ships with the daemon, independently of the signed UI bundle.
+test('Wallpaper Engine dock restores selection, audio, disabled and playback mode independently',async t=>{
+  const {controls}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  page.setDefaultTimeout(4000);
+  const cards=[{id:'1',kind:'scene',title:'Lake',audio:true},{id:'2',kind:'video',title:'River',audio:false}];
+  const attach=async state=>page.evaluate('('+controls.toString()+')('+JSON.stringify(state)+','+JSON.stringify(cards)+')');
+  await page.evaluate(()=>{window.__codexPrismHostCall=value=>{const msg=JSON.parse(value);if(msg.type==='enginePreferences')window.saved=msg}});
+  const initial={uid:'1',on:true,mode:'live',audible:true};
+  assert.equal(await attach(initial),true);
+  assert.equal(await attach(initial),false);
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=wallpaper]').click();
+  const card=page.locator('#prism-wallpaper-engine');
+  const switches=card.locator('[role=switch]');
+  assert.equal(await switches.last().getAttribute('aria-checked'),'true');
+  await switches.first().click();
+  const off=await page.evaluate(()=>window.saved);
+  assert.deepEqual(off,{type:'enginePreferences',...initial,on:false});
+  await page.evaluate(()=>window.__codexPrismEnginePanel.dispose());
+  await attach(off);
+  assert.equal(await switches.first().getAttribute('aria-checked'),'false');
+  assert.equal(await card.locator('[data-mode=live]').getAttribute('aria-pressed'),'true');
+  await switches.first().click();
+  assert.equal(await switches.last().getAttribute('aria-checked'),'true');
+  await switches.last().click();
+  assert.equal(await page.evaluate(()=>window.saved.audible),false);
+  await card.locator('[data-mode=eco]').click();
+  await card.locator('[aria-label=River]').click();
+  assert.deepEqual(await page.evaluate(()=>window.saved),{type:'enginePreferences',uid:'2',on:true,mode:'eco',audible:false});
+  assert.equal(await switches.last().isDisabled(),true);
+  await page.evaluate(()=>window.__codexPrismEnginePanel.dispose());
+  assert.equal(await card.count(),0);
+});
+
+test('Wallpaper Engine replays cached JPEGs, filters blank frames and disposes pending decodes',async t=>{
+  const {mount}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  assert.equal(await page.evaluate('('+mount.toString()+')(true,17)'),true);
+  const result=await page.evaluate(async()=>{
+    const api=window.__codexPrismEngineMedia;
+    const sample=document.createElement('canvas');
+    sample.width=160;sample.height=90;
+    const ctx=sample.getContext('2d');
+    function pack(color){
+      ctx.fillStyle=color;ctx.fillRect(0,0,160,90);
+      return sample.toDataURL('image/jpeg',.84).split(',')[1];
+    }
+    const normal=pack('#336699'),blank=pack('#ffffff');
+    api.frame(16,normal);
+    api.frame(17,blank);
+    for(let i=0;i<60&&!api.stats.rejected;i++)await new Promise(r=>setTimeout(r,15));
+    for(let i=0;i<575;i++)api.frame(17,normal);
+    for(let i=0;i<100&&api.stats.frames<6;i++)await new Promise(r=>setTimeout(r,20));
+    const count=api.stats.frames;
+    api.clean();
+    await new Promise(r=>setTimeout(r,120));
+    return {count,stats:api.stats,removed:!window.__codexPrismEngineMedia&&!document.querySelector('#codex-prism-wallpaper-layer canvas.cp-wp-media')};
+  });
+  assert.equal(result.stats.cached,576);
+  assert.equal(result.stats.rejected,1);
+  assert.ok(result.stats.loops>=1&&result.count>=6);
+  assert.equal(result.count,result.stats.frames);
+  assert.ok(result.removed);
+});
+
+test('Ordinary wallpaper gallery stays usable without Wallpaper Engine and requests it only on demand',async t=>{
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  page.setDefaultTimeout(4500);
+  await page.evaluate(cfg=>{
+    window.__codexPrismApplyHostState(cfg,false,true);
+    window.events=[];window.__codexPrismHostCall=v=>events.push(JSON.parse(v).type);
+  },normalizeConfig({wallpaper:{enabled:true,scene:'aurora'}}));
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=motion]').click();
+  assert.equal(await page.evaluate(()=>events.includes('engineGallery')),false);
+  await page.locator('[data-tab=wallpaper]').click();
+  assert.equal(await page.evaluate(()=>events.filter(x=>x==='engineGallery').length),1);
+  assert.equal(await page.locator('#prism-wallpaper-engine').count(),0);
+  assert.equal(await page.locator('.scene-tile').count(),7);
+  await page.locator('.scene-tile .preview').last().click();
+  assert.equal(await page.evaluate(()=>!!document.querySelector('#codex-prism-wallpaper-layer img.cp-wp-media')),true);
+  assert.equal(await page.evaluate(()=>events.includes('enginePreferences')),false);
+});
+
+test('Wallpaper Engine respects image backdrop blur policy and yields to a regular wallpaper',async t=>{
+  const {controls,mount}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{blurSaver:true,wallpaper:{enabled:true,scene:'aurora'}});
+  page.setDefaultTimeout(4000);
+  await page.evaluate('('+controls.toString()+')({uid:"1",on:true,mode:"eco",audible:false},[{id:"1",kind:"scene",title:"Lake",audio:false}])');
+  await page.evaluate('('+mount.toString()+')(true,0)');
+  const pauses=await page.evaluate(()=>{
+    let focus=false;
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>focus});
+    window.dispatchEvent(new Event('blur'));
+    const away=window.__codexPrismEngineMedia.tick().paused;
+    focus=true;window.dispatchEvent(new Event('focus'));
+    return [away,window.__codexPrismEngineMedia.tick().paused];
+  });
+  assert.deepEqual(pauses,[true,false]);
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=wallpaper]').click();
+  await page.locator('.scene-tile .preview').last().click();
+  assert.deepEqual(await page.evaluate(()=>[window.__codexPrismEnginePanel.read(-1,'').on,!!window.__codexPrismEngineMedia]),[false,false]);
+});
+
+test('Wallpaper Engine fits portrait videos on wide screens and releases the backdrop on resize or cleanup',async t=>{
+  const {movie}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora',fit:'cover'}});
+  page.setDefaultTimeout(4000);
+  await page.setViewportSize({width:1500,height:800});
+  await page.evaluate(()=>{
+    window.__codexPrismEnginePanel={read:()=>({revision:0})};
+    const create=document.createElement.bind(document);
+    document.createElement=(tag,...args)=>{
+      const el=create(tag,...args);
+      if(tag==='video') {
+        Object.defineProperties(el,{videoWidth:{value:1080},videoHeight:{value:2340}});
+        window.testMovie=el;
+      }
+      return el;
+    };
+  });
+  assert.equal(await page.evaluate('('+movie.toString()+')(0)'),true);
+  await page.evaluate(()=>window.testMovie.onloadeddata());
+  const fit=()=>page.evaluate(()=>[getComputedStyle(window.testMovie).objectFit,document.querySelectorAll('.we-video-backdrop').length]);
+  assert.deepEqual(await fit(),['contain',1]);
+  await page.setViewportSize({width:500,height:1050});
+  await page.waitForFunction(()=>!document.querySelector('.we-video-backdrop'));
+  assert.deepEqual(await fit(),['cover',0]);
+  await page.setViewportSize({width:1500,height:800});
+  await page.waitForSelector('.we-video-backdrop');
+  await page.evaluate(()=>window.__codexPrismEngineMedia.clean());
+  assert.equal(await page.locator('.we-video-backdrop,.we-gallery-video').count(),0);
+});
+
+test('Wallpaper Engine labels Web previews, shows only the cover and cleans up when disabled',async t=>{
+  const {controls,movie}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  page.setDefaultTimeout(4000);
+  await page.evaluate('('+controls.toString()+')({uid:"1",on:true,mode:"eco",audible:false},[{id:"1",kind:"web",title:"Lake",audio:false}])');
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=wallpaper]').click();
+  const card=page.locator('#prism-wallpaper-engine');
+  await card.locator('[data-filter=web]').click();
+  assert.match(await card.locator('.we-pick').innerText(),/预览|Preview/);
+  assert.equal(await page.evaluate('('+movie.toString()+')(0,"image/png")'),true);
+  await page.evaluate(()=>{
+    const m=window.__codexPrismEngineMedia;
+    const c=document.createElement('canvas');c.width=48;c.height=32;
+    m.append(0,c.toDataURL().split(',')[1]);m.append(0,'');
+  });
+  await page.waitForFunction(()=>document.querySelector('img.we-gallery-video')?.naturalWidth===48);
+  await card.locator('[role=switch]').first().click();
+  assert.equal(await page.locator('.we-gallery-video').count(),0);
+});
+
+test('Wallpaper Engine streams a final partial read, bounds readahead and releases the loop on disposal', async t=>{
+  const {windowedVideo}=await import('../src/daemon/wallpaper-engine/webm.mjs');
+  const page=await fixture(t);
+  await page.evaluate('window.makeLoop = ('+windowedVideo.toString()+')');
+  const result=await page.evaluate(async()=>{
+    const video=Object.assign(new EventTarget(),{currentTime:0});
+    const stats={}, chunks=[], revoked=[];
+    let first=0, end=0, removed=0;
+    const sourceBuffer=Object.assign(new EventTarget(),{
+      timestampOffset:0,
+      getRanges(){return {length:end?1:0,start:()=>first,end:()=>end}},
+      appendBuffer(bytes){
+        chunks.push(bytes.byteLength);
+        end=this.timestampOffset+12;
+        this.buffered=this.getRanges();
+        queueMicrotask(()=>this.dispatchEvent(new Event('updateend')));
+      },
+      remove(a,b){
+        first=b;
+        queueMicrotask(()=>this.dispatchEvent(new Event('updateend')));
+      },
+    });
+    sourceBuffer.buffered=sourceBuffer.getRanges();
+    window.MediaSource=class extends EventTarget {
+      static isTypeSupported(){return true}
+      readyState='open';
+      constructor(){super();queueMicrotask(()=>this.dispatchEvent(new Event('sourceopen')))}
+      addSourceBuffer(){return sourceBuffer}
+      removeSourceBuffer(){removed++}
+    };
+    const input=URL.createObjectURL(new Blob([new Uint8Array(3197)]));
+    const revoke=URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL=()=> 'blob:player';
+    URL.revokeObjectURL=url=>revoked.push(url);
+    const player=window.makeLoop(video,input,stats,1/60,()=>{});
+    const wait=async n=>{
+      for(let i=0;i<100&&chunks.length<n;i++)await new Promise(resolve=>setTimeout(resolve,10));
+    };
+    await wait(1);
+    const paused=chunks.length;
+    video.currentTime=11.75;
+    video.dispatchEvent(new Event('timeupdate'));
+    await wait(2);
+    player.dispose();player.dispose();
+    video.dispatchEvent(new Event('timeupdate'));
+    revoke(input);
+    return {paused,chunks,loops:stats.loops,removed,revoked,active:stats.windowed};
+  });
+  assert.deepEqual(result,{paused:1,chunks:[3197,3197],loops:1,removed:1,revoked:['blob:player'],active:false});
+});
+
+test('Wallpaper Engine keeps local native playback when streaming is unavailable or a read fails',async t=>{
+  const {windowedVideo}=await import('../src/daemon/wallpaper-engine/webm.mjs');
+  const page=await fixture(t);
+  await page.evaluate('window.startLocalLoop = ('+windowedVideo.toString()+')');
+  assert.deepEqual(await page.evaluate(async()=>{
+    const stats={},v=Object.assign(new EventTarget(),{currentTime:0,load(){}});
+    let resumes=0,reads=0;
+    const start=url=>window.startLocalLoop(v,url,stats,1/60,()=>resumes++);
+    window.MediaSource=class extends EventTarget {
+      static isTypeSupported(){return false}
+      constructor(){super();queueMicrotask(()=>this.dispatchEvent(new Event('sourceopen')))}
+      addSourceBuffer(){return Object.assign(new EventTarget(),{buffered:{length:0}})}
+    };
+    URL.createObjectURL=()=>'blob:window';
+    window.fetch=async()=>{reads++;throw Error('unsupported stream')};
+    const disabled=start('blob:input');
+    MediaSource.isTypeSupported=()=>true;
+    const remote=start('https://example.invalid/video.webm');
+    const player=start('blob:input');
+    await new Promise(resolve=>setTimeout(resolve,20));
+    player.dispose();
+    return [disabled===undefined,remote===undefined,reads,resumes,v.src,v.loop,stats.windowed];
+  }),[true,true,1,1,'blob:input',true,false]);
+});
+
+test('IME keeps cached scenes moving on the same canvas with pause off and skips corrupt frames',async t=>{
+  const {mount}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const {page,update}=await playingPaper(t,{inputPriority:false,adaptiveFps:true,freezeOnScroll:false});
+  await page.evaluate('('+mount.toString()+')(true,17)');
+  await page.evaluate(()=>{
+    const sample=document.createElement('canvas');
+    sample.width=160;sample.height=90;
+    const ctx=sample.getContext('2d');
+    ctx.fillStyle='#18273b';ctx.fillRect(0,0,160,90);
+    window.sceneSample=sample.toDataURL('image/jpeg').split(',')[1];
+    window.__codexPrismEngineMedia.frame(17,window.sceneSample);
+  });
+  await page.waitForFunction(()=>window.__codexPrismEngineMedia.stats.frames===1);
+  await page.evaluate(()=>{
+    window.firstScene=document.querySelector('#codex-prism-wallpaper-layer canvas.cp-wp-media');
+    window.__codexPrismEngineMedia.frame(17,'AA==');
+  });
+  await page.waitForFunction(()=>window.__codexPrismEngineMedia.stats.rejected===1);
+  await page.evaluate(()=>{
+    for(let i=0;i<574;i++)window.__codexPrismEngineMedia.frame(17,window.sceneSample);
+  });
+  await page.waitForFunction(()=>window.__codexPrismEngineMedia.stats.frames>=4);
+  const editor=page.locator('.ProseMirror');
+  await editor.focus();
+  const hint=()=>page.evaluate(()=>!!document.querySelector('video.cp-wp-media').__cpTypingBudget);
+  await editor.dispatchEvent('compositionstart');
+  assert.equal(await hint(),true);
+  const before=await page.evaluate(()=>window.__codexPrismEngineMedia.stats.frames);
+  await page.waitForFunction(n=>window.__codexPrismEngineMedia.stats.frames>=n+4,before);
+  assert.deepEqual(await page.evaluate(()=>[window.__codexPrismEngineMedia.tick(false).paused,
+    window.firstScene===document.querySelector('#codex-prism-wallpaper-layer canvas.cp-wp-media'),
+    getComputedStyle(window.firstScene).visibility,getComputedStyle(document.querySelector('video.cp-wp-media')).visibility]),
+    [false,true,'visible','hidden']);
+  await editor.dispatchEvent('compositionend');
+  await page.waitForFunction(()=>!document.querySelector('video.cp-wp-media').__cpTypingBudget);
+  const scrollHint=()=>page.evaluate(()=>!!document.querySelector('video.cp-wp-media').__cpScrollBudget);
+  await page.locator('[data-app-action-timeline-scroll]').dispatchEvent('scroll');
+  assert.equal(await scrollHint(),true);
+  assert.equal(await page.evaluate(()=>window.__codexPrismEngineMedia.tick(false).paused),false);
+  await page.waitForFunction(()=>!document.querySelector('video.cp-wp-media').__cpScrollBudget);
+  await update({adaptiveFps:false});
+  await editor.dispatchEvent('compositionstart');
+  assert.equal(await hint(),false);
+  await editor.dispatchEvent('compositionend');
+  await page.evaluate(()=>window.__codexPrismEngineMedia.clean());
+});
+
+test('Wallpaper Engine softens repeated textured flashes but allows lasting bright scenes',async t=>{
+  const {mount}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  await page.evaluate('('+mount.toString()+')(false,3)');
+  const result=await page.evaluate(async()=>{
+    const api=window.__codexPrismEngineMedia;
+    const sample=document.createElement('canvas');
+    sample.width=160;sample.height=90;
+    const ctx=sample.getContext('2d');
+    async function step(color,accent=color){
+      ctx.fillStyle=color;ctx.fillRect(0,0,160,90);
+      ctx.fillStyle=accent;ctx.fillRect(0,0,30,90);
+      const n=api.stats.frames+api.stats.rejected;
+      api.frame(3,sample.toDataURL('image/jpeg',.9).split(',')[1]);
+      for(let i=0;i<100&&api.stats.frames+api.stats.rejected===n;i++)await new Promise(r=>setTimeout(r,10));
+      return document.querySelector('#codex-prism-wallpaper-layer canvas.cp-wp-media').getContext('2d').getImageData(600,300,1,1).data[1];
+    }
+    const dark=await step('#101010');
+    const grey=await step('#b1b1b1','#b3b3b3');
+    const burst=await step('#fafafa','#aaaabb');
+    const next=await step('#fafafa','#aaaabb');
+    const recover=await step('#101010');
+    let day;
+    for(let i=0;i<8;i++)day=await step('#eeeeee','#bbbbaa');
+    const base=getComputedStyle(document.documentElement).backgroundColor;
+    api.clean();
+    return {dark,grey,burst,next,recover,day,base,stats:api.stats};
+  });
+  assert.equal(result.grey,result.dark);
+  assert.equal(result.stats.rejected,1);
+  assert.ok(result.burst<36&&result.next<70&&result.recover<20&&result.day>230,JSON.stringify(result));
+  assert.notEqual(result.base,'rgba(0, 0, 0, 0)');
+});
+test('Usage avoids a resized model picker even if the ring and composer keep their size',async t=>{
+  const page=await usageFixture(t);
+  const model=page.locator('[data-selected-reasoning-effort]');
+  await page.waitForTimeout(180);
+  for(const width of [240,420,110]){
+    await model.evaluate((el,w)=>{el.style.width=w+'px'},width);
+    await page.waitForTimeout(180);
+    const r=await model.evaluate(el=>{
+      const bar=document.querySelector('.cp-usage').getBoundingClientRect(),b=el.getBoundingClientRect();
+      return {overlap:bar.right>b.left&&bar.left<b.right&&bar.top<b.bottom&&bar.bottom>b.top,clickable:el.contains(document.elementFromPoint(b.left+8,b.top+b.height/2))};
+    });
+    assert.deepEqual(r,{overlap:false,clickable:true});
+  }
+});
+for(const hideNativeRing of [false,true])test('Usage stays aligned under composer zoom, hideNativeRing='+hideNativeRing,async t=>{
+  const page=await usageFixture(t,{hideNativeRing});
+  const results=[];
+  for(const zoom of [1.1,1.25,0.9,1]){
+    await page.evaluate(z=>{
+      const box=document.querySelector('[data-composer-surface-variant]');
+      box.style.width='736px';
+      box.parentElement.style.zoom=z;
+      box.style.paddingTop=z===1.25?'52px':'8px';
+      window.report();
+    },zoom);
+    await page.waitForTimeout(200);
+    results.push(await page.evaluate(()=>{
+      const bar=document.querySelector('.cp-usage'),a=bar.getBoundingClientRect();
+      const b=document.querySelector('#ring').getBoundingClientRect();
+      const el=document.querySelector('[data-selected-reasoning-effort]'),m=el.getBoundingClientRect();
+      return {zoom:bar.currentCSSZoom,mode:bar.dataset.cpStats,gap:b.left-a.right,dy:(a.top+a.bottom-b.top-b.bottom)/2,
+        clickable:el.contains(document.elementFromPoint(m.left+4,m.top+m.height/2))};
+    }));
+  }
+  for(const r of results)assert.ok(r.mode==='inline'&&Math.abs(r.gap-9*r.zoom)<1.5&&Math.abs(r.dy)<1.5&&r.clickable,JSON.stringify(results));
+});
+test('Cache details stay clear of a zoomed toolbar in narrow and wide layouts',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  for(const [width,mode] of [[1350,'inline'],[690,'row']]){
+    await page.setViewportSize({width,height:720});
+    await page.evaluate(()=>{document.body.style.zoom='1.1';window.report()});
+    await page.waitForSelector('.cp-usage[data-cp-stats='+mode+']');
+    await page.locator('.cp-usage-cache').focus();
+    await page.waitForSelector('#codex-prism-cache-details');
+    const state=await page.evaluate(()=>{
+      const rect=s=>document.querySelector(s).getBoundingClientRect();
+      const tip=rect('#codex-prism-cache-details'),bar=rect('.cp-usage'),model=rect('[data-selected-reasoning-effort]');
+      return {bottom:tip.bottom,top:tip.top,limit:Math.min(bar.top,model.top),left:tip.left,right:tip.right};
+    });
+    assert.ok(state.left>=0&&state.right<=width&&state.top>=0&&state.bottom<=state.limit,JSON.stringify(state));
+    await page.keyboard.press('Escape');
+    await page.locator('.cp-usage-cache').blur();
+  }
+});
+test('Smooth caret stays aligned after editor zoom and font changes',async t=>{
+  const page=await editor(t);
+  for(const [zoom,font] of [[1,14],[1,16],[1.1,16],[1.25,16],[0.9,14]]){
+    await page.evaluate(([z,f])=>{
+      const ed=document.querySelector('.ProseMirror');
+      ed.closest('[data-composer-surface-variant]').style.zoom=z;
+      ed.style.fontSize=f+'px';
+      ed.querySelector('p').style.fontSize=f+'px';
+    },[zoom,font]);
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('Prism test 0123456789');
+    await page.waitForTimeout(280);
+    const r=await caret(page);
+    assert.ok(r.visible && Math.abs(r.x-r.target)<1,JSON.stringify({zoom,font,r}));
+  }
+});
+
+test('Zoomed multiline caret follows Chinese composition and scrolling',async t=>{
+  const page=await editor(t);
+  await page.evaluate(()=>{document.body.style.zoom='1.25'});
+  await page.keyboard.insertText(('\n测试换行').repeat(10));
+  const ime=await page.context().newCDPSession(page);
+  await ime.send('Input.imeSetComposition',{text:'nihao',selectionStart:5,selectionEnd:5});
+  assert.ok((await caret(page)).visible);
+  await ime.send('Input.insertText',{text:'你好'});
+  await page.waitForTimeout(240);
+  const pos=await page.evaluate(()=>{
+    const r=document.querySelector('[data-codex-prism-caret-visible]').getBoundingClientRect();
+    const line=getSelection().getRangeAt(0).getBoundingClientRect();
+    const parent=document.querySelector('[data-composer-input-layout]');
+    return {dy:Math.abs((r.y+r.height/2)-(line.y+line.height/2)),dx:Math.abs(r.x-line.x),scroll:parent.scrollTop};
+  });
+  assert.ok(pos.scroll>0 && pos.dx<1.5 && pos.dy<1.5,JSON.stringify(pos));
+});
+
+test('Application menu pairs native background and text when Prism overrides the host theme',async t=>{
+  for(const host of ['light','dark']){
+    const page=await fixture(t,{motionLevel:'off'},html.replace(/data-theme="(light|dark)"/,'data-theme="'+host+'"'));
+    await page.evaluate(host=>{
+      const root=document.documentElement;
+      root.style.setProperty('--app-color-background-application-menu',host==='light'?'#f8f8f9':'#1f1f1f');
+      const menu=document.createElement('div');
+      menu.id='test-app-menu';
+      menu.setAttribute('role','menu');
+      menu.style.cssText='color:var(--app-color-foreground-application-menu);background:var(--color-codex-application-menu,var(--app-color-background-application-menu))';
+      document.body.append(menu);
+    },host);
+    for(const mode of ['dark','light','dark']){
+      await hostPatch(page,{themeMode:mode,darkPalette:'obsidian',lightPreset:'crystal',motionLevel:'off'});
+      const colors=await page.locator('#test-app-menu').evaluate(menu=>{
+        const s=getComputedStyle(menu);
+        return [s.color,s.backgroundColor];
+      });
+      assert.deepEqual(colors,mode==='dark'?['rgb(241, 242, 245)','rgb(24, 25, 30)']:['rgb(25, 34, 55)','rgb(255, 255, 255)']);
+    }
   }
 });
