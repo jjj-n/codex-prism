@@ -12,6 +12,11 @@ Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`) adapted cleanly for
 OpenAI Codex Desktop (Windows MSIX / Electron) starting on 2026-12-14.
 
 Notice of Modification (GPL-3.0 Section 5(a)):
+  - 2026-12-23 (v0.4.4) Restored conversation wallpaper, improved prompt
+    contrast, aligned split-pane effects and reserved space for pets.
+  - 2026-12-23 (v0.4.3) Integrated browser overlay transparency by Y-hia (#17)
+    and image preview trigger handling by jjj-n (#18). Added Windows endpoint
+    recovery and responsive usage bar and heatmap layout.
   - 2026-12-21 (v0.4.2) Paired application menu colors and adjusted smooth caret geometry for CSS zoom.
   - 2026-12-21 (v0.4.1) Corrected usage bar and cache popup positioning under CSS zoom.
   - 2026-12-21 (v0.4.0) Integrated Linux support by Coooood147 (#16) and

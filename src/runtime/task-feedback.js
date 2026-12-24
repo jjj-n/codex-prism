@@ -338,7 +338,7 @@ function mountTaskFeedback(away) {
       lastPhase=phase;
     }
     if(!config.taskFlow||!moving())stopFlow();
-    mascot.apply(box,phase,state.activity,!!demo);
+    mascot.apply(box,phase,state.activity,!!demo,live.busy?live.turn:null);
     updateIsland(state);
   }
   let demoTimer;

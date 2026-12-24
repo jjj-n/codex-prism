@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
@@ -6,18 +7,129 @@
 const menuTrigger='[aria-haspopup="menu"],[aria-haspopup="listbox"],[data-selected-reasoning-effort],[data-composer-navigation-target="reasoning"]';
 const menuSurface='[data-radix-popper-content-wrapper],[role="menu"],[role="listbox"],[role="tooltip"],[data-model-picker-view]';
 const menuTarget=menuTrigger+','+menuSurface+',[data-model-picker-view-toggle],[data-cp-context]';
-// Only consume usage counters already delivered to this window. Do not read
-// transcripts or request session history. No timer, network, or host writes.
+// Report snapshots are inclusive. Copy numeric fields only, never retain messages.
+const usageCount=n=>Number.isSafeInteger(n)&&n>=0?n:null;
+function usageNumbers(u){
+  if(!u)return null;
+  return {input:usageCount(u.inputTokens),cached:usageCount(u.cachedInputTokens),
+    output:usageCount(u.outputTokens),reasoning:usageCount(u.reasoningOutputTokens),
+    written:usageCount(u.cacheWriteInputTokens),total:usageCount(u.totalTokens)};
+}
+function usageDifference(now,base){
+  if(!now||!base)return null;
+  return Object.fromEntries(Object.entries(now).map(([k,n])=>[k,
+    n==null||base[k]==null?null:usageCount(n-base[k])]));
+}
+const usageBand=value=>value>=92?'high':value>=80?'near':'normal';
+function usageRate(tokens,ms){
+  if(!(ms>=500 && tokens>0))return null;
+  const value=tokens*1000/ms;
+  return value<=600?value:null;
+}
+const usageShort=n=>n==null?'—':n>=1e6?+(n/1e6).toFixed(2)+'M':n>=1000?+(n/1000).toFixed(1)+'k':String(n);
+const usageNumber=n=>n==null?'—':n.toLocaleString('en-US');
+const usageTime=n=>n==null?'—':n<1000?Math.round(n)+'ms':(n/1000).toFixed(2)+'s';
+
+// The selected sidebar row can still be a provisional client ID. Require a
+// matching local thread and turn on the daemon too, even with a detached tab.
+function usageOwner(v){
+  if(!v?.uuid)return '';
+  if(v.thread && !v.thread.startsWith('local:'))return '';
+  if(taskUUID(v.thread.slice(6)))return v.thread;
+  return localConversation(v.node);
+}
+function localConversation(node){
+  let fiber=node?.[Object.keys(node||{}).find(k=>k.startsWith('__reactFiber'))];
+  for(let i=0;fiber && i<64;i++,fiber=fiber.return){
+    const p=fiber.memoizedProps;
+    if(p?.hostId==='local' && taskUUID(p.conversationId))return 'local:'+p.conversationId;
+  }
+  return '';
+}
+// Host replies arrive on one window binding. A new request invalidates
+// only that composer's previous serial, including after a pane is closed.
+const metricReceivers=new Map();
+let metricSerial=Math.floor(Math.random()*1e9);
+function receiveMetric(id,data){metricReceivers.get(id)?.(id,data);}
+function localUsageBridge(schedule,previewState){
+  let target,serial,timer,retry,snapshot;
+  function receive(id,data){
+    if(disposed||!config.localMetrics||!target||id!==serial||doc.hidden)return;
+    if(!data && snapshot)return;
+    snapshot=data;
+    if(data)previewState(target.thread).snapshot={turn:target.turn,data};
+    if(data?.complete)clearTimeout(retry);
+    schedule();
+  }
+  function request(){
+    if(!target||disposed||!config.localMetrics||doc.hidden)return;
+    const {thread,turn,side}=target;
+    metricReceivers.delete(serial);
+    serial=++metricSerial;
+    metricReceivers.set(serial,receive);
+    win.__codexPrismMetrics=receiveMetric;
+    sendHost({type:'metricsSnapshot',access:updateAccess,thread:thread.slice(6),turn,side,serial});
+  }
+  function release(){
+    clearTimeout(timer);clearTimeout(retry);
+    metricReceivers.delete(serial);
+    if(!metricReceivers.size && win.__codexPrismMetrics===receiveMetric)delete win.__codexPrismMetrics;
+    target=snapshot=serial=null;
+  }
+  function refresh(finish=false){
+    if(!target || snapshot?.complete)return;
+    clearTimeout(timer);
+    timer=setTimeout(request,finish?100:350);
+    clearTimeout(retry);
+    retry=setTimeout(request,finish?1250:2100);
+  }
+  function read(v,live){
+    const thread=config.localMetrics && v?.uuid && !doc.hidden ?
+      (live?.thread || (target?.node===v.node && target?.turn===v.key && target?.row===v.thread ?
+        target.thread : usageOwner(v))) : '';
+    if(!thread || !thread.startsWith('local:') || !taskUUID(thread.slice(6))){
+      if(target)release();
+      return null;
+    }
+    if(thread!==target?.thread||v.key!==target?.turn){
+      release();
+      target={thread,turn:v.key,node:v.node,row:v.thread,side:v.side};
+      // Restore the exact turn during the round trip back to the daemon.
+      const saved=previewState(thread).snapshot;
+      if(saved?.turn===v.key)snapshot=saved.data;
+      timer=setTimeout(request,80);
+      retry=setTimeout(request,1450);
+    }
+    return snapshot && {thread,turn:v.key,...snapshot};
+  }
+  return {read,refresh,release};
+}
+let dismissUsageDetails;
 function mountUsageCapsule(schedule) {
-  let box, bar, fields, anchor, listener=false, flags='', sample=null, renderMeter=null;
-  let view=null, displayed=null, relayed=null;
+  let box, bar, fields, anchor, listener=false, flags='', sample=null;
+  let normalWidth=0;
+  let view=null, displayed=null;
+  let localEnabled=false;
   // Keep numeric readings in this window only. A UUID on the active page
   // can identify a detached chat even when it has no selected sidebar row.
-  const history=new Map();
-  function remember(thread,reading){
-    history.delete(thread);
-    history.set(thread,reading);
-    if(history.size>256)history.delete(history.keys().next().value);
+  const history=new Map(), previews=new Map(), timings=new Map();
+  function remember(map,thread,reading){
+    map.delete(thread);
+    map.set(thread,reading);
+    if(map.size>256)map.delete(map.keys().next().value);
+  }
+  function previewState(thread){
+    const state=previews.get(thread)||{};
+    remember(previews,thread,state);
+    return state;
+  }
+  // A second chat may start while this one is still awaiting its first report.
+  // Keep previews separate from cumulative counters and timing baselines.
+  function beginPreview(thread,key){
+    const pair=previews.get(thread);
+    if(!pair?.latest || pair.latest.turn===key || pair.previous?.nextTurn===key)return;
+    pair.previous={...pair.latest,nextTurn:key};
+    return true;
   }
   const keepCache=(fresh,prior)=>fresh?.rate!=null?fresh:(prior??fresh??null);
   const size=new ResizeObserver(schedule);
@@ -39,9 +151,12 @@ function mountUsageCapsule(schedule) {
     if(view && (view.node?.isConnected===false || view.row?.isConnected===false))invalidate();
   }
   function reset(){
+    bridge.release();
     closeDetails();
     identity.disconnect();
+    recoveredNode=null;
     sample=view=displayed=null;
+    metrics={};
     for(const field of Object.values(fields||{})){
       if(field.textContent!=='—')field.textContent='—';
     }
@@ -53,18 +168,33 @@ function mountUsageCapsule(schedule) {
     const page=currentPage();
     if(!page || inactiveSurface(box))return view=null;
     const nodes=page.querySelectorAll(taskKeyNode);
-    let node=null;
+    let node=null,before='';
     for(let i=nodes.length-1;i>=0;i--){
-      if(!inactiveSurface(nodes[i])){node=nodes[i];break;}
+      const candidate=nodes[i];
+      if(inactiveSurface(candidate))continue;
+      if(!node){node=candidate;continue;}
+      if(taskKey(candidate)===taskKey(node))continue;
+      before=taskKey(candidate);
+      break;
     }
     const row=selectedTaskRow(box);
     if(row)identity.observe(row,{attributes:true,attributeFilter:['data-app-action-sidebar-thread-id',
       'data-app-action-sidebar-thread-selected','data-app-action-sidebar-thread-host-id']});
     const key=taskKey(node)||'';
-    return view={page,node,key,row,thread:rowThread(row),uuid:taskUUID(key)};
+    const side=!!box.closest(sideChatPane);
+    const next={page,node,key,before,row,thread:rowThread(row),uuid:taskUUID(key),side};
+    if(side){
+      // A tab can replace its transcript before committing a new editor.
+      // Never pair two different local owners during that handoff.
+      const editor=localConversation(box),turn=localConversation(node);
+      if(editor && turn && editor!==turn)return view=null;
+      next.thread=turn||editor;
+    }else if(next.uuid && next.thread.startsWith('local:client-new-thread:'))next.thread=usageOwner(next)||next.thread;
+    return view=next;
   }
   function accepts(v,thread,turn){
     if(!v)return false;
+    if(v.side && v.thread && v.thread!==thread)return false;
     if(!v.key)return v.thread===thread;
     return v.key===turn && (v.uuid || !v.thread || v.thread===thread);
   }
@@ -84,24 +214,51 @@ function mountUsageCapsule(schedule) {
     return found;
   }
   function reading(){
-    if(!listener || (!sample && !history.size))return displayed=null;
+    if(!listener || (!config.localMetrics && !sample && !history.size))return displayed=null;
     const v=view||locate();
     if(sample && (sample.page!==v?.page || sample.node!==v?.node ||
         !accepts(v,sample.thread,sample.turn)))sample=null;
-    const next=sample || retained(v);
-    if(displayed && displayed.thread!==next?.thread)closeDetails();
+    const live=sample || retained(v);
+    const local=bridge.read(v,live);
+    let next=live;
+    if(local){
+      const repeated=local.previous?.session?.total>0 && live?.totals?.total===local.previous.session.total;
+      const same=live?.turn===local.turn && !repeated?live:null;
+      const newer=local.complete || !same || (local.session?.total??-1)>=(same.totals?.total??0);
+      const data=newer && local.session?{
+        totals:local.session,last:local.last,round:local.round,capacity:local.capacity,
+        session:cacheData(local.session),request:cacheData(local.last),
+        context:local.capacity>0 && local.last?.total!=null ? Math.min(100,100*local.last.total/local.capacity):null
+      }:{};
+      next={...same,...local,...data,session:data.session??same?.session,request:data.request??same?.request,
+        round:newer?local.round??same?.round:same.round,capacity:local.capacity||same?.capacity,
+        last:data.last??same?.last,local:true};
+    }
+    if(metrics.thread && metrics.thread!==(next?.thread||v?.thread))closeDetails();
     return displayed=next;
   }
   function cacheData(counts){
     if(!config.cacheHitRate)return null;
-    const input=counts?.inputTokens, cached=counts?.cachedInputTokens;
+    const input=counts?.inputTokens??counts?.input, cached=counts?.cachedInputTokens??counts?.cached;
     if(!Number.isSafeInteger(input) || !Number.isSafeInteger(cached) || cached<0 || cached>input)return null;
     return {input,cached,rate:input>0?cached/input*100:null};
   }
   const format=v=>v==null?'—':Math.round(v*10)/10+'%';
-  let details=null;
+  const bridge=localUsageBridge(schedule,previewState);
+  let details=null,openTimer,hideTimer,exitMotion,metrics={},tabAt=0;
+  function trackTab(ev){
+    tabAt=ev.isTrusted && ev.key==='Tab' && !ev.ctrlKey && !ev.altKey && !ev.metaKey ? Date.now() : 0;
+  }
+  function cancelOpen(){
+    clearTimeout(openTimer);
+    openTimer=null;
+    win.removeEventListener('blur',cancelOpen);
+  }
   function closeDetails(){
+    cancelOpen();clearTimeout(hideTimer);
+    exitMotion?.cancel();exitMotion=null;
     if(!details)return;
+    if(dismissUsageDetails===closeDetails)dismissUsageDetails=null;
     details.trigger.removeAttribute('aria-describedby');
     details.panel.remove();
     details=null;
@@ -117,22 +274,20 @@ function mountUsageCapsule(schedule) {
   }
   function positionDetails(){
     if(!details)return;
-    const {trigger,panel}=details;
-    const r=trigger.getBoundingClientRect();
+    const {panel}=details;
+    const r=bar.getBoundingClientRect();
     if(!r.width || !r.height)return closeDetails();
-    // This fixed panel lives on body, so its zoom can differ from the composer.
-    const zoom=panel.currentCSSZoom || 1;
-    const gap=8*zoom;
-    const maxWidth=Math.max(0,innerWidth/zoom-16)+'px';
-    if(panel.style.maxWidth!==maxWidth)panel.style.maxWidth=maxWidth;
-    const {width:w,height:h}=panel.getBoundingClientRect();
+    const zoom=panel.currentCSSZoom || 1, gap=8*zoom;
     const bounds=box.getBoundingClientRect();
-    const start=bounds.width>=w?Math.max(gap,bounds.left):gap;
-    const end=bounds.width>=w?Math.min(innerWidth-gap,bounds.right):innerWidth-gap;
-    // In row mode leave the whole native toolbar accessible above the strip.
     const toolbar=bar.dataset.cpStats==='row' &&
       (anchor?.closest('[data-composer-trailing-controls]')||anchor)?.getBoundingClientRect();
     const top=toolbar?.height?Math.min(r.top,toolbar.top-gap):r.top;
+    panel.style.maxWidth=Math.max(0,innerWidth/zoom-16)+'px';
+    const space=Math.max(top,innerHeight-r.bottom);
+    panel.style.maxHeight=Math.max(0,space/zoom-16)+'px';
+    const {width:w,height:h}=panel.getBoundingClientRect();
+    const start=bounds.width>=w?Math.max(gap,bounds.left):gap;
+    const end=bounds.width>=w?Math.min(innerWidth-gap,bounds.right):innerWidth-gap;
     const above=top>=h+2*gap || top>innerHeight-r.bottom;
     panel.dataset.side=above?'top':'bottom';
     panel.style.left=Math.max(start,Math.min(r.left+(r.width-w)/2,end-w))/zoom+'px';
@@ -140,53 +295,205 @@ function mountUsageCapsule(schedule) {
   }
   function updateDetails(){
     if(!details)return;
-    for(const [scope,row] of Object.entries(details.rows)){
-      const data=displayed?.[scope];
-      row.value.textContent=format(data?.rate);
-      row.tokens.textContent=data ? data.cached.toLocaleString('en-US')+' / '+data.input.toLocaleString('en-US') : '— / —';
+    const {panel,rows,body}=details;
+    const {percent,band,rate,stream,official,ms,local,current,stale,waiting,priorSummary}=metrics;
+    const u=current||{},last=u.last,round=u.round,total=u.totals;
+    const compact=config.usageMode==='compact';
+    const rowsText=[];
+    const add=(label,value,progress,previous=priorSummary)=>rowsText.push([label,value,progress,previous]);
+    if(config.outputTps){
+      const avg=(!priorSummary || stale.speed) && u.duration>0 && round?.output!=null?round.output*1000/u.duration:null;
+      const latency=official || ms==null?'TTFT':text('TTFT 估算','TTFT estimate');
+      const speeds=[];
+      if(stream)speeds.push(text('回复 ','Reply ')+stream.toFixed(2));
+      else if(rate!=null && rate!==avg)speeds.push(text('区间 ','Interval ')+rate.toFixed(2));
+      if(avg!=null)speeds.push(text('整轮 ','Turn ')+avg.toFixed(2));
+      add(stale.speed?text('上次速度','Last speed'):text('生成速度','Speed'),speeds.length?speeds.join(' · ')+' tok/s':'—',null,stale.speed);
+      add(stale.ttft?text('上次耗时','Last latency'):text('响应耗时','Latency'),latency+' '+usageTime(ms)+
+        (u.messageMs>0 && priorSummary===stale.ttft?text(' · 回复 ',' · Reply ')+usageTime(u.messageMs):''),null,stale.ttft);
+    }
+    const info=[];
+    if(u.duration!=null)info.push(usageTime(u.duration));
+    if(!compact && config.outputTps && u.messageTokens!=null)
+      info.push(text('回复 ','Reply ')+usageNumber(u.messageTokens)+' tok');
+    if(u.tools!=null)info.push(text('工具 ','Tools ')+u.tools);
+    if(config.usageMode==='full' && u.reports)info.push(text('用量报告 ','Reports ')+u.reports);
+    if(u.compactions)info.push(text('压缩 ','Compactions ')+u.compactions);
+    const turnLabel=(zh,en,prev)=>priorSummary?text('上次'+zh,prev):text('本轮'+zh,en);
+    if(info.length)add(turnLabel('统计','Turn','Previous turn'),info.join(' · '));
+    const io=x=>text('输入 ','In ')+usageNumber(x.input)+text('  ·  输出 ','  ·  Out ')+usageNumber(x.output);
+    if(round?.output!=null){
+      add(turnLabel('用量','This turn','Previous usage'),io(round));
+      if(round.cached!=null && round.input>=round.cached && round.input!=null)
+        add(turnLabel('输入','Turn input','Previous input'),text('新增 ','New ')+usageNumber(round.input-round.cached)+
+          text(' · 缓存 ',' · Cached ')+usageNumber(round.cached));
+    }
+    // Compare the actual counters shown in the two rows, never rounded labels.
+    const duplicate=round?.input!=null && round.output!=null &&
+      last?.input===round.input && last.output===round.output;
+    if(last && !duplicate && (!compact || round?.output==null))add(text('最近请求','Latest request'),io(last));
+    if(config.usageMode==='full' && last?.written>0)add(text('最近缓存写入','Cache written'),usageNumber(last.written));
+    const split=round?.reasoning!=null?round:last;
+    if(split?.reasoning!=null && split.output>0 && split.output>=split.reasoning){
+      const ratio=split.reasoning*100/split.output;
+      add(split===round?turnLabel('推理','Turn reasoning','Previous reasoning'):text('最近推理','Latest reasoning'),
+        usageNumber(split.reasoning)+' ('+format(ratio)+')  ·  '+text('其他 ','Other ')+usageNumber(split.output-split.reasoning),ratio);
+    }
+    if(total){
+      if(!compact || total.total==null)add(text('会话用量','Session'),io(total));
+      if(total.total!=null)add(text('会话总计','Total tokens'),usageNumber(total.total)+' tok'+
+        (total.reasoning==null?'':text(' · 推理 ',' · Reasoning ')+usageNumber(total.reasoning)));
+    }
+    // Stable nodes keep the panel and its progress tracks in place while streaming.
+    const write=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
+    rowsText.forEach(([label,value,pct,previous],i)=>{
+      let line=body.children[i];
+      if(!line){
+        line=el('div','cp-metric-line',el('span'),el('strong'));
+        body.append(line);
+      }
+      write(line.children[0],label);
+      write(line.children[1],value);
+      setAttr(line,'data-cp-previous',previous?'1':null);
+      if(pct!=null){
+        if(!line.children[2])line.append(el('span','cp-cache-track',el('i')));
+        line.children[2].firstChild.style.width=pct+'%';
+      }else line.children[2]?.remove();
+    });
+    while(body.childElementCount>rowsText.length)body.lastChild.remove();
+    const source=local?text('本地增强','Local metrics'):
+      config.localMetrics?text('窗口统计 · 本地数据暂缺','Window · local data unavailable'):text('窗口统计','Window metrics');
+    write(details.source,waiting?text('含上次读数','Includes prior readings'):source);
+    setAttr(panel,'data-cp-band',band);
+    for(const [scope,row] of Object.entries(rows)){
+      const data=metrics[scope];
+      setAttr(row.item,'data-cp-previous',stale[scope]?'1':null);
+      write(row.item.firstChild,scope==='session'?text('会话累计','Session'):
+        stale.request?text('上次请求','Previous request'):text('本次请求','Latest request'));
+      write(row.value,format(data?.rate));
+      write(row.tokens,data ? usageNumber(data.cached)+' / '+usageNumber(data.input) : '— / —');
       row.fill.style.width=(data?.rate??0)+'%';
       setAttr(row.item,'data-current',config.cacheScope===scope?'true':null);
     }
+    const {capacity:cap,tokens,estimated}=metrics;
+    setAttr(details.context,'data-cp-previous',stale.context?'1':null);
+    details.context.hidden=percent==null && !cap;
+    write(details.percent,format(percent));
+    write(details.capacity,cap>0?(tokens!=null?(estimated?'≈ ':'')+usageNumber(tokens)+' / '+usageNumber(cap)+
+      text('  ·  剩余 ','  ·  Left ')+usageNumber(Math.max(0,cap-tokens)):usageNumber(cap)+' tok'):'');
+    details.fill.style.width=(percent??0)+'%';
     positionDetails();
   }
   function bindDetails(trigger){
     trigger.tabIndex=0;
-    const leave=ev=>{
-      if(!details || trigger.matches(':focus-visible'))return;
-      const next=ev.relatedTarget;
-      if(!(next instanceof Node) || (!details.panel.contains(next) && !trigger.contains(next)))closeDetails();
+    const hold=()=>{
+      clearTimeout(hideTimer);
+      exitMotion?.cancel();exitMotion=null;
     };
+    function leave(delay){
+      cancelOpen();hold();
+      if(!details || trigger.matches(':focus-visible'))return;
+      hideTimer=setTimeout(()=>{
+        if(!details || !moving())return closeDetails();
+        exitMotion=details.panel.animate([{opacity:1},{opacity:0,transform:'translateY(4px)'}],
+          {duration:120,fill:'forwards',easing:'ease-in'});
+        exitMotion.onfinish=closeDetails;
+      },delay);
+    }
     function show(){
-      if(details || disposed || !trigger.isConnected)return;
+      cancelOpen();hold();
+      if(details || disposed || !trigger.isConnected || trigger.tabIndex<0)return;
+      dismissUsageDetails?.();
+      dismissUsageDetails=closeDetails;
+      bridge.refresh();
+      const source=el('span'),body=el('div','cp-metric-body');
       const panel=el('div','cp-cache-details',el('div','cp-cache-heading',
-        el('strong','',text('缓存命中率','Cache hit rate')),
-        el('span','',text('已缓存 / 总输入 · token','Cached / input · tokens'))));
+        el('strong','',text('对话用量','Conversation usage')),source),body);
       panel.id='codex-prism-cache-details';
       panel.setAttribute('role','tooltip');
       const rows={};
-      for(const [scope,label] of [['session',text('会话累计','Session')],['request',text('本次请求','Latest request')]]){
-        const value=el('strong'), tokens=el('span','cp-cache-tokens'), fill=el('i');
-        const item=el('div','cp-cache-line',el('span','',label),value,tokens,el('span','cp-cache-track',fill));
-        rows[scope]={item,value,tokens,fill};
-        panel.append(item);
+      if(config.cacheHitRate){
+        panel.append(el('div','cp-cache-heading cp-cache-section',el('strong','',text('缓存命中率','Cache hit rate')),
+          el('span','',text('已缓存 / 总输入 · token','Cached / input · tokens'))));
+        for(const [scope,label] of [['session',text('会话累计','Session')],['request',text('本次请求','Latest request')]]){
+          const value=el('strong'), tokens=el('span','cp-cache-tokens'), fill=el('i');
+          const item=el('div','cp-cache-line',el('span','',label),value,tokens,el('span','cp-cache-track',fill));
+          rows[scope]={item,value,tokens,fill};
+          panel.append(item);
+        }
       }
-      details={trigger,panel,rows};
+      const percent=el('strong'),capacity=el('div','cp-capacity'),fill=el('i');
+      const context=el('div','cp-metric-context',el('div','cp-cache-heading',
+        el('strong','',text('上下文容量','Context window')),percent),el('span','cp-cache-track',fill),capacity);
+      panel.append(context);
+      details={trigger,panel,rows,body,source,context,percent,capacity,fill};
       doc.body.append(panel);
       trigger.setAttribute('aria-describedby',panel.id);
-      panel.onpointerleave=leave;
+      panel.onpointerenter=hold;
+      panel.onpointerleave=()=>leave(120);
       win.addEventListener('keydown',dismiss,true);
       win.addEventListener('resize',positionDetails);
       win.addEventListener('blur',closeDetails);
       box.addEventListener('scroll',closeDetails,{passive:true});
       updateDetails();
     }
-    trigger.onpointerenter=trigger.onfocus=show;
-    trigger.onpointerleave=leave;
+    // Layout changes can dispatch pointerenter without any pointer motion.
+    // Only actual movement starts the timer. Crossing back from the panel
+    // still cancels its pending dismissal immediately.
+    bar.onpointerenter=hold;
+    bar.onpointermove=ev=>{
+      if(trigger.tabIndex<0 || !ev.isTrusted || ev.buttons || ev.pointerType==='touch' || details || openTimer)return;
+      win.addEventListener('blur',cancelOpen);
+      openTimer=setTimeout(()=>{
+        cancelOpen();
+        if(!doc.hidden && trigger.isConnected && bar?.matches(':hover'))show();
+      },260);
+    };
+    bar.onpointerleave=()=>leave(160);
+    bar.onpointerdown=cancelOpen;
+    bar.onpointercancel=closeDetails;
+    trigger.onfocus=()=>{
+      if(tabAt && Date.now()-tabAt<200 && trigger.matches(':focus-visible'))show();
+      tabAt=0;
+    };
+    trigger.onkeydown=ev=>{
+      if(!ev.isComposing && (ev.key==='Enter' || ev.key===' ')){
+        ev.preventDefault();ev.stopPropagation();show();
+      }
+    };
     trigger.onblur=closeDetails;
+  }
+  // On late attachment only, recover numeric timestamps from the visible
+  // turn. React internals are optional; never keep the fiber or message body.
+  let recoveredNode, recoveredAt=0, recoveredClock;
+  function recoverTiming(active,thread){
+    const node=active?.node;
+    if(!node || !thread || !active.uuid)return;
+    if(recoveredClock?.key===active.key && recoveredClock.thread===thread)return recoveredClock;
+    if(recoveredNode===node && performance.now()-recoveredAt<500)return;
+    recoveredNode=node;
+    recoveredAt=performance.now();
+    try{
+      const fiber=node[Object.keys(node).find(k=>k.startsWith('__reactFiber'))];
+      for(const root of [fiber,fiber?.alternate]){
+        const turn=root?.child?.memoizedProps?.turn;
+        if(turn?.turnId!==active.key || !Array.isArray(turn.items))continue;
+        const start=turn.turnStartedAtMs;
+        const first=turn.items.find(item=>item.type==='agentMessage')?.startedAtMs;
+        if(!Number.isFinite(start) || start<=0 || !Number.isFinite(first) || first<start)continue;
+        return recoveredClock={thread,key:active.key,start:start-performance.timeOrigin,ms:first-start};
+      }
+    }catch{ /* Fall back to host events on different desktop builds. */ }
+  }
+  function keepTiming(thread,clock){
+    timings.delete(thread);
+    timings.set(thread,clock);
+    if(timings.size>64)timings.delete(timings.keys().next().value);
   }
   function onUsage(event){
     const msg=event.data;
-    if(msg?.type!=='mcp-notification' || (msg.method!=='thread/tokenUsage/updated' && msg.method!=='turn/started'))return;
+    if(msg?.type!=='mcp-notification' || !['thread/tokenUsage/updated','turn/started','item/agentMessage/delta',
+       'item/started','item/completed','turn/completed'].includes(msg.method))return;
     if(event.source!==win || event.origin!==win.location.origin || doc.hidden ||
        !box?.isConnected || disposed || !config.enabled)return;
     const {threadId:id,turnId,turn,tokenUsage}=msg.params||{};
@@ -194,10 +501,60 @@ function mountUsageCapsule(schedule) {
     if(![id,key].every(s=>typeof s==='string' && /^[\w-]{1,100}$/.test(s)))return;
     const thread=taskThread(msg.hostId,id);
     const saved=history.get(thread);
+    if(msg.method==='turn/completed'){
+      const ms=turn?.timeToFirstTokenMs;
+      const clock=timings.get(thread);
+      if(config.outputTps && Number.isFinite(ms) && ms>=0 && clock?.key===key){
+        clock.ms=ms;
+        clock.official=true;
+      }
+      if(saved?.turn===key)saved.duration=usageCount(turn?.durationMs);
+      if(sample?.turn===key && sample.thread===thread)sample.duration=usageCount(turn?.durationMs);
+      if(accepts(view||locate(),thread,key)){bridge.refresh(true);schedule();}
+      return;
+    }
+    if(msg.method==='item/completed'){
+      const {item,completedAtMs,contentTokenCount}=msg.params;
+      const clock=timings.get(thread);
+      if(clock?.key===key && item?.type==='agentMessage' && item.phase==='final_answer' && clock.item===item.id){
+        clock.messageMs=usageCount(completedAtMs-clock.messageStart);
+        clock.messageTokens=usageCount(contentTokenCount);
+        schedule();
+      }
+      return;
+    }
+    if(msg.method==='item/agentMessage/delta' || msg.method==='item/started'){
+      const clock=timings.get(thread);
+      if(!config.outputTps || clock?.key!==key)return;
+      const {item,delta,startedAtMs}=msg.params;
+      const started=msg.method==='item/started';
+      if(started ? item?.type!=='agentMessage' : typeof delta!=='string' || !delta.trim())return;
+      const stamp=startedAtMs??item?.startedAtMs;
+      if(started && Number.isFinite(stamp)){
+        clock.item=item.id;clock.messageStart=stamp;
+      }
+      if(clock.ms!=null)return;
+      const at=started && Number.isFinite(stamp) ? stamp-performance.timeOrigin : performance.now();
+      clock.ms=Math.max(0,at-clock.start);
+      schedule();
+      return;
+    }
     if(msg.method==='turn/started'){
+      if(!view?.key && !view?.thread)view=null;
+      if(config.outputTps && timings.get(thread)?.key!==key){
+        const stamp=turn?.startedAtMs;
+        const start=Number.isFinite(stamp) && stamp>0 ? stamp-performance.timeOrigin : performance.now();
+        keepTiming(thread,{key,start,ms:null});
+        schedule();
+      }
       // A start can precede React committing the new turn. Do not move the
       // timing baseline, or show another thread's readings, on this hint.
+      if(taskUUID(key) && beginPreview(thread,key))invalidate();
       if(saved && taskUUID(key)){
+        if(saved.nextTurn && saved.nextTurn!==saved.turn && saved.nextTurn!==key){
+          history.delete(thread);
+          return;
+        }
         saved.nextTurn=key;
         if(!view || view.key===key)invalidate();
       }
@@ -210,6 +567,16 @@ function mountUsageCapsule(schedule) {
     }
     // The host supplies an inclusive cumulative total. Never add snapshots
     // or average percentages across requests of different sizes.
+    const totals=usageNumbers(tokenUsage?.total), recent=usageNumbers(tokenUsage?.last);
+    const preview=previews.get(thread)?.previous;
+    const priorTotal=(saved?.nextTurn===key && saved.turn!==key?saved.totals?.total:null) ??
+      (preview?.nextTurn===key?preview.current.totals?.total:null) ??
+      (displayed?.thread===thread && displayed.turn===key?displayed.previous?.session?.total:null);
+    if(v.uuid && priorTotal>0 && priorTotal===totals?.total){
+      // A retry may echo last.outputTokens from the preceding turn.
+      bridge.refresh();
+      return;
+    }
     const session=cacheData(tokenUsage?.total), request=cacheData(tokenUsage?.last);
     const total=tokenUsage?.total?.outputTokens;
     const count=v=>Number.isSafeInteger(v) && v>=0;
@@ -220,7 +587,7 @@ function mountUsageCapsule(schedule) {
     const last=tokenUsage?.last;
     const used=count(last?.totalTokens) ? last.totalTokens :
       count(last?.inputTokens) && count(last?.outputTokens) ? last.inputTokens+last.outputTokens : null;
-    if(config.contextCapsule && count(capacity) && capacity>0 && count(used))context=Math.min(100,used/capacity*100);
+    if(count(capacity) && capacity>0 && count(used))context=Math.min(100,used/capacity*100);
     let at=performance.now();
     const prev=sample?.turn===key && sample.thread===thread && sample.page===v.page && sample.node===v.node ? sample : null;
     let speed=null;
@@ -231,25 +598,41 @@ function mountUsageCapsule(schedule) {
       // Bursts during reconnect are not meaningful timing samples.
       if(total>prev.total && elapsed>=250)speed=(total-prev.total)*1000/elapsed;
     }
+    // A short reply may have only one report. Use the first request's
+    // output count, never the cumulative total, for that initial interval.
+    const timer=timings.get(thread);
+    if(config.outputTps && !prev && timer?.key===key && count(last?.outputTokens) &&
+       last.outputTokens>0 && at-timer.start>=250 && !timer.reported){
+      speed=last.outputTokens*1000/(at-timer.start);
+    }
+    if(timer?.key===key && last?.outputTokens>0)timer.reported=true;
     // Only an exact, visible UUID permits borrowing earlier readings.
     // An ambiguous row/short ID can supply fresh counters but no history.
     const prior=v.uuid?saved:null;
-    const data={thread,turn:key,session:keepCache(session,prior?.session),
-      request:keepCache(request,prior?.request),speed:speed??prior?.speed??null,
-      context:v.uuid ? context??prior?.context??null : null};
+    // A known first request establishes zero for the *entire* first turn.
+    // Otherwise require the observed transition from the preceding turn.
+    const baseline=prior?.turn===key ? prior.base : prior?.nextTurn===key?prior.totals:null;
+    const base=baseline??(totals?.total>0 && totals.total===recent?.total ?
+      {input:0,cached:0,output:0,reasoning:0,total:0,written:0}:null);
+    const round=usageDifference(totals,base);
+    const same=prior?.turn===key?prior:null;
+    const data={thread,turn:key,totals,base,last:recent,round,capacity:usageCount(capacity),
+      session:keepCache(session,same?.session),
+      request:keepCache(request,same?.request),speed:speed??same?.speed??null,
+      context:v.uuid ? context??same?.context??null : null};
     if(v.uuid || (!taskUUID(saved?.turn) && (session?.rate!=null || request?.rate!=null || speed!=null))){
-      remember(thread,data);
+      remember(history,thread,data);
     }
     sample={...data,page:v.page,node:v.node,total:config.outputTps?total:null,at};
+    bridge.refresh();
     schedule();
   }
   function unmount(){
-    endRelay();
     closeDetails();
     size.disconnect();
     watched.clear();
     bar?.remove();
-    bar=fields=anchor=renderMeter=null;
+    bar=fields=anchor=null;
   }
   function visibility(){
     if(doc.hidden)reset();
@@ -257,136 +640,335 @@ function mountUsageCapsule(schedule) {
   }
   function release(){
     if(listener)win.removeEventListener('message',onUsage);
+    win.removeEventListener('keydown',trackTab,true);
+    tabAt=0;
     doc.removeEventListener('visibilitychange',visibility);
     listener=false;
-    if(disposed || !config.enabled)history.clear();
+    if(disposed || !config.enabled){history.clear();previews.clear();}
     reset();unmount();box=null;flags='';
   }
   function apply(next){
-    const options=[config.hideNativeRing,config.contextCapsule,config.cacheHitRate,config.cacheScope,config.outputTps,config.language,de.lang].join('/');
+    const options=[config.hideNativeRing,config.contextCapsule,config.cacheHitRate,config.cacheScope,config.outputTps,config.usageMode,config.localMetrics,config.language,de.lang].join('/');
     if(box===next && flags===options){
       if(view && view.page!==currentPage())invalidate();
       else checkView();
       return;
     }
+    if(!config.localMetrics)bridge.release();
+    if(localEnabled && !config.localMetrics)previews.clear();
+    localEnabled=config.localMetrics;
     if(box!==next)release();
     else unmount();
     box=next;flags=options;
     if(!box)return;
     const needed=config.cacheHitRate || config.outputTps || config.contextCapsule;
-    if(!needed)history.clear();
+    if(!needed){history.clear();previews.clear();}
+    if(!config.outputTps)timings.clear();
     if(!config.outputTps && sample){sample.total=null;sample.speed=null;}
     if(!config.cacheHitRate && sample)sample.session=sample.request=null;
     if(needed!==listener){
       listener=needed;
       if(needed){
         win.addEventListener('message',onUsage);
+        win.addEventListener('keydown',trackTab,true);
         doc.addEventListener('visibilitychange',visibility);
       }else{
         win.removeEventListener('message',onUsage);
+        win.removeEventListener('keydown',trackTab,true);
         doc.removeEventListener('visibilitychange',visibility);
         reset();
       }
     }
     schedule();
   }
-  function relay(el,type){
-    const r=el.getBoundingClientRect();
-    el.dispatchEvent(new PointerEvent(type,{bubbles:type!=='pointerleave',cancelable:true,pointerType:'mouse',
-      clientX:r.x+r.width/2,clientY:r.y+r.height/2}));
-  }
-  function endRelay(){
-    if(!relayed)return;
-    const el=relayed;
-    relayed=null;
-    relay(el,'pointerout');relay(el,'pointerleave');
-  }
   function build(){
     fields={};
     bar=el('span','cp-usage');
     bar.setAttribute('role','group');
     bar.setAttribute('aria-label',text('对话用量','Conversation usage'));
-    const add=(name,label,hint,suffix=false)=>{
-      const value=el('b','', '—');
+    bar.dataset.mode=config.usageMode||'standard';
+    const add=(name,label,suffix=false)=>{
+      const value=el(name==='ttft'?'strong':'b','', '—');
       const caption=el('span','',label);
       const part=el('span','cp-usage-'+name,...(suffix?[value,caption]:[caption,value]));
-      if(name==='cache')bindDetails(part);
-      else part.title=hint;
       fields[name]=value;
       bar.append(part);
       return part;
     };
-    if(config.cacheHitRate)add('cache',text('缓存','Cache'));
-    if(config.outputTps)add('speed','TPS',text(
-      '最近两次用量回报之间的平均输出速度，含等待时间','Output tokens per second between the latest two reports, including waits'),true);
-    if(config.contextCapsule){
-      const chip=add('context',text('上下文','Context'),text('当前上下文用量','Current context usage'));
-      // Keep the native tooltip available without an invisible hit target.
-      chip.addEventListener('pointerenter',()=>{
-        if(!renderMeter?.isConnected)return;
-        chip.removeAttribute('title');
-        relayed=renderMeter;
-        relay(renderMeter,'pointerover');relay(renderMeter,'pointermove');
-      });
-      chip.addEventListener('pointerleave',endRelay);
+    if(config.outputTps || config.contextCapsule){
+      const ns='http://www.w3.org/2000/svg';
+      const ring=doc.createElementNS(ns,'svg');
+      ring.setAttribute('viewBox','0 0 16 16');
+      ring.setAttribute('aria-hidden','true');
+      for(let i=0;i<2;i++){
+        const circle=doc.createElementNS(ns,'circle');
+        for(const [key,value] of Object.entries({cx:8,cy:8,r:6,pathLength:100}))circle.setAttribute(key,value);
+        ring.append(circle);
+      }
+      bar.append(ring);
     }
+    const compact=config.usageMode==='compact' && config.outputTps;
+    if(config.cacheHitRate && !compact)add('cache',text('缓存','Cache'));
+    if(config.outputTps){
+      add('speed','tok/s',true);
+      add('ttft','TTFT');
+    }
+    if(!compact && (config.contextCapsule || config.usageMode==='full'))add('context',config.usageMode==='full'?'Ctx':text('上下文','Context'));
+    if(config.usageMode==='full')add('out','Out');
+    bindDetails(bar);
     box.append(bar);
     size.observe(bar);
   }
-  function render(meter,model,percent,band){
+  function describeTurn(data,clock,percent,verified){
+    const ms=data?.ttft??clock?.ms;
+    const messageMs=data?.messageMs??clock?.messageMs;
+    const messageTokens=data?.messageTokens??clock?.messageTokens;
+    const stream=usageRate(messageTokens,messageMs);
+    const avg=data?.duration>0 && data.round?.output!=null ? data.round.output*1000/data.duration : null;
+    const rate=stream??(data?.complete?avg:null)??data?.speed??avg;
+    const last=data?.last, capacity=data?.capacity;
+    const reported=verified && capacity>0 ? last?.total ??
+      (last?.input!=null && last.output!=null ? usageCount(last.input+last.output) : null) : null;
+    const tokens=reported??(capacity>0 && percent!=null?Math.round(capacity*percent/100):null);
+    if(reported!=null)percent=Math.min(100,100*reported/capacity);
+    const current={last,capacity,round:data?.round,totals:data?.totals,duration:data?.duration,
+      tools:data?.tools,compactions:data?.compactions,reports:data?.reports,messageMs,messageTokens};
+    return {turn:data?.turn,local:data?.local,current,percent,tokens,estimated:reported==null,
+      rate,stream,ms,official:data?.ttft!=null||clock?.official,session:data?.session,request:data?.request};
+  }
+  // Only combine values for display. Even after several empty turns the last
+  // known speed, latency and cache rates can come from different reports.
+  function withLastReadings(fresh,last){
+    if(!last)return fresh;
+    const keepContext=fresh.tokens==null && last.tokens!=null && !fresh.current.totals;
+    return {...fresh,
+      rate:fresh.rate??last.rate,stream:fresh.rate==null?last.stream:fresh.stream,
+      ms:fresh.ms??last.ms,official:fresh.ms==null?last.official:fresh.official,
+      session:keepCache(fresh.session,last.session),request:keepCache(fresh.request,last.request),
+      current:fresh.current.totals?fresh.current:last.current,
+      percent:keepContext?last.percent:fresh.percent,tokens:keepContext?last.tokens:fresh.tokens,
+      estimated:keepContext?last.estimated:fresh.estimated};
+  }
+  function previousTurn(active,thread,running,current){
+    if(!active?.uuid || !thread || (active.thread && active.thread!==thread))return null;
+    const pair=previews.get(thread);
+    // A missed start can be verified by two adjacent turns in the active page.
+    // A sidebar selection or a new UUID alone cannot authorize a preview.
+    if(running && active.before && active.before===pair?.latest?.turn)beginPreview(thread,active.key);
+    const saved=pair?.previous?.nextTurn===active.key?pair.previous:null;
+    const old=current?.previous;
+    if(!config.localMetrics || !current?.local || !old?.complete)return saved;
+    // Switching away before completion can leave the window with just a
+    // cache report. Prefer the finished local measurements for that turn.
+    const prior=describeTurn({...old,local:true,totals:old.session,session:cacheData(old.session),
+      request:cacheData(old.last)},null,null,true);
+    return withLastReadings(prior,saved);
+  }
+  function render(meter,model,percent,band,running){
     if(!box || !(config.contextCapsule || config.cacheHitRate || config.outputTps))return;
     if(!meter && ((!model && !displayed) || !box.closest('[data-composer-placement="thread"],[data-thread-scroll-footer],[data-thread-find-composer]'))){
       unmount();return;
     }
     if(!bar?.isConnected){unmount();build();}
-    if(renderMeter!==meter)endRelay();
-    renderMeter=meter||null;
     const put=(field,value)=>{
       if(field && field.textContent!==value)field.textContent=value;
     };
-    put(fields.context,format(percent));
-    put(fields.cache,format(displayed?.[config.cacheScope]?.rate));
-    const rate=displayed?.speed;
+    const active=view||locate();
+    const thread=displayed?.thread||active?.thread;
+    const current=active?.key && active.key!==displayed?.turn?null:displayed;
+    let clock=timings.get(thread);
+    if(fields.ttft && (!clock || clock.key!==active?.key || clock.ms==null)){
+      const recovered=recoverTiming(active,thread);
+      if(recovered)clock=recovered;
+    }
+    if(active?.key && active.key!==clock?.key)clock=null;
+    const prior=previousTurn(active,thread,running,current);
+    const live=describeTurn(current,clock,percent,active?.uuid);
+    const {rate:liveRate,ms:liveMs,stream:liveStream,current:summary}=live;
+    const {last,capacity:cap}=summary;
+    let {tokens}=live;
+    percent=live.percent;
+    const rate=liveRate??prior?.rate??displayed?.speed;
+    const ms=liveMs??prior?.ms;
+    const official=liveMs==null?prior?.official:live.official;
+    const session=keepCache(current?.session,prior?.session??displayed?.session);
+    const request=keepCache(current?.request,prior?.request??displayed?.request);
+    const cache=config.cacheScope==='request'?request:session;
+    if(active?.uuid && thread && (!active.thread || active.thread===thread) &&
+       (prior || current?.totals || liveRate!=null || liveMs!=null)){
+      const pair=previewState(thread);
+      // Retain verified local history if the next snapshot is still pending.
+      if(prior && current?.previous)pair.previous={...prior,nextTurn:active.key};
+      pair.latest=withLastReadings({...live,turn:active.key},prior);
+    }
+    const priorSummary=!!(prior?.current.totals && !current?.totals);
+    const priorContext=!!(priorSummary && prior.tokens!=null && tokens==null);
+    if(priorContext){tokens=prior.tokens;percent=prior.percent;}
+    const capacity=priorContext?prior.current.capacity:cap;
+    const output=last?.output??prior?.current.last?.output;
+    band=usageBand(percent);
+    const stale={
+      speed:liveRate==null && rate!=null,ttft:liveMs==null && ms!=null,
+      session:current?.session?.rate==null && session?.rate!=null,
+      request:current?.request?.rate==null && request?.rate!=null,
+      context:priorContext,out:last?.output==null && output!=null
+    };
+    const waiting=priorSummary || Object.values(stale).some(Boolean);
+    metrics={thread,percent,band,tokens,capacity,estimated:priorContext?prior.estimated:live.estimated,
+      rate,stream:stale.speed?prior?.stream:liveStream,ms,official,session,request,stale,waiting,priorSummary,
+      local:current?.local??prior?.local,current:priorSummary?prior.current:summary};
+    const volume=tokens!=null ? usageShort(tokens)+'/'+usageShort(capacity) : format(percent);
+    put(fields.context,config.usageMode==='full'?volume:format(percent));
+    put(fields.cache,format(cache?.rate));
+    put(fields.out,usageShort(output));
+    put(fields.ttft,ms==null?'—':ms<1000?Math.round(ms)+'ms':(ms/1000).toFixed(1)+'s');
     put(fields.speed,rate==null?'—':rate<0.1?'<0.1':rate.toFixed(rate<100?1:0));
+    // Only real values participate in the visible row. Tab order and the
+    // hover target stay on the group even when the cache field is missing.
+    const contextKnown=percent>0 || (!live.estimated && live.tokens===0 && (current?.totals?.total>0 || current?.totals?.input>0));
+    const visible={speed:rate!=null,ttft:ms!=null,cache:cache?.rate!=null,context:contextKnown,out:output!=null};
+    let count=0;
+    for(const name of ['speed','ttft','cache','context','out']){
+      const part=fields[name]?.parentElement;
+      if(!part)continue;
+      const hidden=!visible[name];
+      if(part.hidden!==hidden)normalWidth=0;
+      setAttr(part,'hidden',hidden?'':null);
+      setAttr(part,'data-cp-separator',visible[name] && count>0?'1':null);
+      if(visible[name])count++;
+      setAttr(part,'data-cp-previous',stale[name==='cache'?config.cacheScope:name]?'1':null);
+    }
+    const hasReading=count>0 || (config.usageMode==='compact' &&
+      ((config.contextCapsule && contextKnown) || (config.cacheHitRate && cache?.rate!=null)));
+    setAttr(bar,'hidden',hasReading?null:'');
+    setAttr(bar,'tabindex',hasReading?'0':'-1');
+    if(!hasReading){closeDetails();return;}
+    setAttr(bar,'aria-label',waiting?text('对话用量，含上次读数','Conversation usage, includes prior readings'):
+      text('对话用量','Conversation usage'));
+    bar.style.setProperty('--cp-ring',String(100-(percent??0)));
     setAttr(bar,'data-cp-band',band);
+    const zoom=box.currentCSSZoom || 1;
+    const measure=tight=>{
+      setAttr(bar,'data-cp-tight',tight?'1':null);
+      // Reserve spare digits at the end using the selected font size.
+      if(fields.ttft && visible.ttft){
+        bar.style.setProperty('--cp-time-width',fields.ttft.getBoundingClientRect().width/zoom+'px');
+      }else bar.style.removeProperty('--cp-time-width');
+      return bar.offsetWidth;
+    };
     anchor=meter || model;
     const actions=box.querySelectorAll('button,[role="button"],[data-composer-leading-controls],'+menuTrigger);
-    watchControls([...(anchor?[anchor]:[]),...actions,...box.querySelectorAll('[data-composer-trailing-controls]')]);
-    // Use the free gap before the native controls. Never change their widths,
-    // reparent the ring or intercept its tooltip. Narrow boxes get a new row.
+    watchControls([...(anchor?[anchor]:[]),...actions,...box.querySelectorAll('[data-composer-trailing-controls],[data-composer-input-layout],.ProseMirror')]);
+    // Pin the left edge to Permissions so changing counters grow toward
+    // the model picker. Older composers only have the trailing anchor.
+    const permissions=box.querySelector('[data-composer-navigation-target="permissions"]');
+    const start=permissions?.getBoundingClientRect();
     const slot=anchor?.getBoundingClientRect();
     const rect=box.getBoundingClientRect();
+    const leading=!!(start?.width && start.height);
+    const ref=leading?start:slot;
     let inline=false;
-    if(slot?.width && slot.height && getComputedStyle(box).position!=='static'){
-      const y=slot.top+slot.height/2;
-      // Client rectangles include ancestor CSS zoom. Offsets and inset styles do not.
-      const zoom=box.currentCSSZoom || 1;
-      const left=slot.left-(9+bar.offsetWidth)*zoom;
-      inline=left>rect.left+9*zoom && y>rect.top+11*zoom && y<rect.bottom-11*zoom;
-      if(inline)for(const item of actions){
-        const r=item.getBoundingClientRect();
-        if(r.width && r.right>left-6*zoom && r.left<slot.left && r.bottom>y-11*zoom && r.top<y+11*zoom){
-          inline=false;break;
-        }
+    if(ref?.width && ref.height && getComputedStyle(box).position!=='static'){
+      const y=ref.top+ref.height/2;
+      // Leave room for the next reading before moving a wrapped capsule
+      // back beside Permissions. Only the fit check consumes this reserve.
+      const reserve=leading && bar.dataset.cpStats==='row' ? 6 : 0;
+      const origin=leading?start.right+7*zoom:slot.left-9*zoom;
+      let room=leading?rect.right-origin-9*zoom:origin-rect.left-9*zoom;
+      // Count the hidden native ring as usable space, up to the model button.
+      if(leading && !(meter && config.hideNativeRing) && slot?.width && slot.left>start.right)
+        room=Math.min(room,slot.left-origin-6*zoom);
+      // Measure only controls sharing the toolbar, including single-line editors.
+      const avoid=r=>{
+        if(!r?.width || r.bottom<=y-11*zoom || r.top>=y+11*zoom)return;
+        if(leading && r.right>origin-6*zoom)room=Math.min(room,r.left-origin-6*zoom);
+        if(!leading && r.left<origin+6*zoom)room=Math.min(room,origin-r.right-6*zoom);
+      };
+      avoid(box.querySelector('[data-composer-input-layout],.ProseMirror')?.getBoundingClientRect());
+      for(const item of actions){
+        if(leading && item.contains(permissions))continue;
+        avoid(item.getBoundingClientRect());
       }
+      const available=room/zoom-reserve;
+      // Don't toggle fonts on every streaming update in a narrow pane.
+      const tight=bar.hasAttribute('data-cp-tight') && available<normalWidth;
+      let width=measure(tight);
+      if(!tight){
+        normalWidth=width;
+        if(width>available)width=measure(true);
+      }
+      inline=width<=available && origin>rect.left+9*zoom && origin<rect.right-9*zoom &&
+        y>rect.top+11*zoom && y<rect.bottom-11*zoom;
       if(inline){
-        bar.style.left=(slot.left-rect.left)/zoom-box.clientLeft-9+'px';
+        bar.style.left=(origin-rect.left)/zoom-box.clientLeft+'px';
         bar.style.top=(y-rect.top)/zoom-box.clientTop+box.scrollTop+'px';
       }
     }
+    setAttr(bar,'data-cp-after-permissions',inline && leading?'1':null);
     setAttr(bar,'data-cp-stats',inline?'inline':'row');
+    // Absolute toolbars leave no space in the flow. Always measure from
+    // the row's original position so repeated readings don't add margins.
+    if(inline){
+      bar.style.marginTop='';
+      setAttr(bar,'data-cp-grow',null);
+    }else{
+      const tools=box.querySelector('[data-composer-body]');
+      const row=bar.getBoundingClientRect();
+      const prior=parseFloat(bar.style.marginTop)||0;
+      let gap=0;
+      if(tools && getComputedStyle(tools).position==='absolute'){
+        const bounds=tools.getBoundingClientRect();
+        const offset=(bounds.bottom-row.top)/zoom+prior;
+        gap=Math.max(0,Math.min(Math.ceil(bounds.height/zoom)+12,Math.ceil(offset)));
+      }
+      bar.style.marginTop=gap?gap+'px':'';
+      // A fixed-height editor may have less than one line left. Only
+      // relax its minimum when the row actually overflows the surface.
+      if(row.bottom+(gap-prior)*zoom>box.getBoundingClientRect().bottom)
+        setAttr(bar,'data-cp-grow','1');
+    }
     updateDetails();
   }
   return {apply,render,release,reading,invalidate,checkView};
 }
 
+// Keep both control sets mounted when focus moves. The active composer
+// alone owns the mascot, glow and task feedback.
+function mountComposerGroup(onPicker){
+  const primary=mountComposerControls(onPicker);
+  let side,mainBox,sideBox;
+  function apply(visible,active,running){
+    const target=isSide=>visible.find(b=>b===active && !!b.closest(sideChatPane)===isSide) ||
+      visible.find(b=>!!b.closest(sideChatPane)===isSide);
+    mainBox=target(false);
+    sideBox=target(true);
+    const busy=box=>box===active?running:!!box?.querySelector(stopControl);
+    primary.apply(mainBox,busy(mainBox));
+    if(sideBox){
+      side??=mountComposerControls(onPicker);
+      side.apply(sideBox,busy(sideBox));
+    }else if(side){
+      side.destroy();side=null;
+    }
+  }
+  function destroy(){
+    primary.destroy();side?.destroy();
+    side=mainBox=sideBox=null;
+  }
+  return {apply,destroy,split:()=>!!side,
+    detached:()=>mainBox?.isConnected===false || sideBox?.isConnected===false,
+    turnChanged(){primary.turnChanged();side?.turnChanged();},
+    checkView(){primary.checkView();side?.checkView();},
+    scrollHold(value){primary.scrollHold(value);side?.scrollHold(value);}
+  };
+}
 function mountComposerControls(onPicker) {
   const usageBar=mountUsageCapsule(schedule);
-  let expanded=false, held=false, pending=false;
+  let expanded=false, held=false, pending=false, running=false;
   let box, meter, tip, strip, frame=0, railDirty=false;
   const traySel='[data-composer-attachments]';
   const tileSel='[class~="group/composer-attachment"],[data-composer-attachment],.composer-attachment-surface';
-  const controls='[data-composer-trailing-controls],'+menuTrigger;
+  const controls='[data-composer-trailing-controls],[data-composer-navigation-target="permissions"],'+menuTrigger;
   const removeSel=':is(button,[role="button"]):is([aria-label*="移除"],[aria-label*="删除"],[aria-label*="刪除"],[aria-label*="Remove" i],[aria-label*="Delete" i],[title^="移除"],[title^="删除"],[title^="Remove" i],[data-attachment-remove],[data-testid*="remove-attachment"])';
   const marked=new Set();
   const resize=new ResizeObserver(()=>{railDirty=true;schedule();});
@@ -397,7 +979,7 @@ function mountComposerControls(onPicker) {
       const affects=selector=>ev.target.closest?.(selector) ||
         nodes.some(n=>n.nodeType===1 && (n.matches(selector)||n.querySelector(selector)));
       if (affects(traySel)) {railDirty=true;schedule();}
-      else if(ev.target===meter || affects(controls)) schedule();
+      else if(ev.target===meter || ev.attributeName?.includes('layout') || affects(controls)) schedule();
     }
   });
   function schedule(){
@@ -430,13 +1012,13 @@ function mountComposerControls(onPicker) {
     const percentage=label.match(/(\d{1,3}(?:[.,]\d+)?)\s*[%％]/);
     let usage=percentage ? Math.min(100,Number(percentage[1].replace(',','.'))) : null;
     const data=usageBar.reading();
-    if(usage==null && config.contextCapsule)usage=data?.context??null;
-    const band=usage>=92?'high':usage>=80?'near':'normal';
+    if(usage==null && (config.contextCapsule || config.outputTps || config.usageMode==='full'))usage=data?.context??null;
+    const band=usageBand(usage);
     if (meter) {
       setAttr(meter,'data-cp-context',band);
       setAttr(meter,'data-cp-context-source',config.hideNativeRing?'prism':null);
     }
-    usageBar.render(meter,model,usage,band);
+    usageBar.render(meter,model,usage,band,running);
     const current=usage==null || !meter ? null : (meter.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean)
       .map(id=>doc.getElementById(id)).find(n=>n?.matches('[role="tooltip"]:not([hidden])')) || null;
     // Read expansion from the current box so dismissed or replaced triggers
@@ -574,14 +1156,15 @@ function mountComposerControls(onPicker) {
     clearRail();unmarkTip();
     box=meter=strip=null;expanded=false;
   }
-  function apply(next) {
+  function apply(next,busy) {
+    if(running!==busy){running=busy;schedule();}
     if (box===next) {if(box)usageBar.apply(box);return;}
     release();
     if(!next) return;
     box=next;
     usageBar.apply(box);
     railDirty=true;
-    changes.observe(box,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-describedby','aria-label','aria-expanded','data-visible-attachments']});
+    changes.observe(box,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-describedby','aria-label','aria-expanded','data-visible-attachments','data-composer-layout','data-composer-input-layout','data-rich-text-layout']});
     resize.observe(box);
     box.addEventListener('focusin',focus);
     update();
@@ -748,8 +1331,37 @@ function mountTokenCalendar(){
   // The home view owns a single static calendar. A changing token counter
   // updates the totals and cell shades without rebuilding the grid or focus.
   let view,paint=0;
+  // The calendar is optional. Remember the space it needed before hiding it
+  // so that the resulting layout change cannot immediately show it again.
+  let fitFrame=0, restoreSpace=null;
+  const fitObserver=new ResizeObserver(scheduleFit);
+  function scheduleFit(){
+    if(!fitFrame && root)fitFrame=requestAnimationFrame(()=>{
+      fitFrame=0;
+      if(!root?.isConnected || !box?.isConnected)return;
+      const home=root.nextElementSibling;
+      if(!home)return;
+      const editor=box.getBoundingClientRect(), group=home.getBoundingClientRect();
+      const space=innerHeight-Math.max(editor.height,group.height);
+      if(restoreSpace!==null){
+        if(space<restoreSpace)return;
+        restoreSpace=null;
+        root.hidden=false;
+        scheduleFit();
+        return;
+      }
+      const excess=Math.max(editor.bottom,group.bottom)-innerHeight+8;
+      if(excess>0 && root.getBoundingClientRect().height>0){
+        restoreSpace=space+excess+2;
+        root.hidden=true;
+      }
+    });
+  }
   function clearCard(){
     if(!root)return;
+    fitObserver.disconnect();
+    win.removeEventListener('resize',scheduleFit);
+    cancelAnimationFrame(fitFrame);fitFrame=0;restoreSpace=null;
     clearTimeout(clock);cancelAnimationFrame(paint);paint=0;
     root.remove();root=view=null;
   }
@@ -869,6 +1481,9 @@ function mountTokenCalendar(){
     root=el('section','cp-heat');
     root.id='codex-prism-heatmap';
     home.before(root);
+    fitObserver.observe(root);fitObserver.observe(home);fitObserver.observe(box);
+    win.addEventListener('resize',scheduleFit);
+    scheduleFit();
     render();
   }
   return {

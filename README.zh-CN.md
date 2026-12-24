@@ -19,9 +19,15 @@
 
 ---
 
+## 平台支持
+
+本仓库提供 Windows 和 Linux 版 Codex Desktop 的安装包，暂不支持 Claude Desktop。
+
+**macOS**　请查看 YZLSHAKE 独立维护的 [Mac 社区版](https://github.com/YZLSHAKE/codex-prism-mac/blob/main/README.zh-CN.md)（Apple Silicon，macOS 13 及以上）。请使用[社区版发布页](https://github.com/YZLSHAKE/codex-prism-mac/releases)的安装包和该版本内置的更新功能。两个项目的热更新包不能混用。
+
 ## Linux 快速安装
 
-[下载 Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Codex-Prism-v0.4.2-Linux.tar.gz) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/SHA256SUMS.txt)
+[下载 Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Linux.tar.gz) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/SHA256SUMS.txt)
 
 需要 Node.js 22+ 和使用 Codex 配置目录的 Linux 原生桌面客户端。已在 Ubuntu x86-64 上使用 ChatGPT 26.1212.42035 测试。默认检测 `/usr/lib/chatgpt` 和 `/usr/lib/codex`。其他安装位置可用 `export PRISM_CODEX_DIR=绝对路径` 指向可信的安装目录，目录下需要有桌面程序和 `resources/linux-package-metadata.json`。仅安装 Codex CLI 无法使用。
 
@@ -39,21 +45,23 @@ node bin/codex-prism.mjs status
 - 若状态为 `bare-codex-running`，请保存工作、完全退出客户端，再从 **Codex (Prism)** 重新打开。Prism 会保留当前会话。若缺少 `notify-send` 或通知发送失败，Prism 会依次尝试用 Zenity、KDialog 和 xmessage 弹窗提示。如果都未安装，可在终端运行上面的启动命令查看提示。
 - 运行 `node bin/codex-prism.mjs uninstall` 停止后台并移除入口。默认保留 `~/.codex-prism` 中的配置和壁纸，加 `--purge` 可一并删除。要关闭调试端口，请完全退出客户端，再从原入口启动。开始菜单图标修复和更新恢复仅适用于 Windows。
 
-## Windows v0.4.2 下载与升级
+## Windows v0.4.4 下载与升级
 
-[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Codex-Prism-v0.4.2-Windows.zip) · [一键跨盘修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Drive.cmd) · [一键图标修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Icon.cmd) · [SHA-256 校验值](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/SHA256SUMS.txt) · [发布说明](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.2)
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Windows.zip) · [一键跨盘修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Drive.cmd) · [一键图标修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Icon.cmd) · [SHA-256 校验值](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/SHA256SUMS.txt) · [发布说明](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.4)
 
-**本次更新**　修复深浅主题不一致时顶部菜单文字难以辨认的问题，以及调整界面缩放或字号后平滑光标偏移的问题。
+**本次更新**　修复对话区壁纸被黑底遮挡、部分自发消息颜色过淡和桌宠挡住末条消息的问题。选「外观 → 字符波纹 → 全部」后，波纹在已有对话中也会缓慢刷新。
 
-**从旧版升级**　v0.2.0 至 v0.4.1 按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，可直接安装 v0.4.2 的界面修复。需要新版后台时请完整安装。
+**本地定制版**　当前基于 v0.4.4。后续升级请合并上游源码。启用官方界面包会让本地胶囊、桌宠和切换动画的定制暂时失效。
+
+**从旧版升级**　v0.2.0 至 v0.4.3 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新** 获取界面修复。本次修复均支持界面热更新。
 
 **首次安装或完整升级**　将 Windows 包解压到长期保留的目录，在包含 `package.json` 的目录运行 `npm.cmd run install:codex`。无需先卸载，原有设置和图库会保留。使用 Git 的用户请参阅[升级步骤](./CHANGELOG.md)。
 
-**只想修复白纸图标**　下载并双击 [Repair-Prism-Icon.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Icon.cmd)，运行一次后重新打开开始菜单。已有用户无需重装、升级界面或使用管理员权限。
+**只想修复白纸图标**　下载并双击 [Repair-Prism-Icon.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Icon.cmd)，运行一次后重新打开开始菜单。已有用户无需重装、升级界面或使用管理员权限。
 
 ### 跨盘安装与快捷方式
 
-**跨盘安装**　商店版 Codex 放在其他盘，Prism 一直等待连接时，可以完整升级，或双击独立的 [Repair-Prism-Drive.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Drive.cmd)。工具会通过 Prism 启动器定位安装目录。未找到时，可放到原 Prism 的 `package.json` 旁运行。支持 v0.2.0 至 v0.3.5 原版，离线核对文件后仅更新 `src/platform/win-codex-native.cs`，原件保留在同目录的 `.cs.prism-backup` 文件中。不会覆盖自定义代码、修改 Codex 或关闭正在运行的会话。使用 Git 升级前留意该文件的本地改动。
+**跨盘安装**　商店版 Codex 放在其他盘，Prism 一直等待连接时，可以完整升级，或双击独立的 [Repair-Prism-Drive.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Drive.cmd)。工具会通过 Prism 启动器定位安装目录。未找到时，可放到原 Prism 的 `package.json` 旁运行。支持 v0.2.0 至 v0.3.5 原版，离线核对文件后仅更新 `src/platform/win-codex-native.cs`，原件保留在同目录的 `.cs.prism-backup` 文件中。不会覆盖自定义代码、修改 Codex 或关闭正在运行的会话。使用 Git 升级前留意该文件的本地改动。
 
 **回退**　保留旧版目录，需要时从该目录重新运行安装命令。
 
@@ -61,7 +69,7 @@ node bin/codex-prism.mjs status
 
 ### 开始菜单图标
 
-完整安装 v0.4.2 会把本机 Codex 图标保存到 `%USERPROFILE%\.codex-prism\CodexPrism.ico`。商店更新清理旧版本目录后，快捷方式仍可使用这份副本。需要刷新时，按 **Alt + Shift + P → 系统 → 开始菜单图标 → 修复图标**。
+完整安装 v0.4.4 会把本机 Codex 图标保存到 `%USERPROFILE%\.codex-prism\CodexPrism.ico`。商店更新清理旧版本目录后，快捷方式仍可使用这份副本。需要刷新时，按 **Alt + Shift + P → 系统 → 开始菜单图标 → 修复图标**。
 
 工具只处理当前用户开始菜单中的 **Codex (Prism)**，保留名称和自定义图标，不改动官方应用、桌面副本或任务栏固定项。界面回退不会撤销本地修复。
 
@@ -127,16 +135,20 @@ Wallpaper Engine 为可选功能。默认启动不扫描 Steam，首次打开主
 
 ### 对话用量
 
-按 **Alt + Shift + P → 外观 → 对话用量**。三项用量指标默认开启，**隐藏原生上下文圆环**默认关闭。四个开关互相独立。
+按 **Alt + Shift + P → 外观 → 对话用量**。将指针移到胶囊上停留约 260 毫秒或用 Tab 聚焦，查看用量、推理占比、缓存和上下文。指针可移入详情卡，按 Esc 收起。胶囊在静止的指针下移动时不会自动弹卡。卡片跟随当前配色、强调色、气泡材质、圆角与动效设置。
 
-- **上下文胶囊**优先显示 Codex 圆环的已用百分比。圆环不可用时，若能确认当前轮次，则用最近一次请求的总 token 数除以模型上下文容量估算。空间不足时，胶囊移到输入框底部。
-- **缓存命中率**默认显示「会话累计」，用累计缓存输入 token 数除以累计输入 token 数。也可选择「本次请求」。悬停或用 Tab 聚焦「缓存」可对照两种比例及各自的用量，按 Esc 收起。
-- **输出速度 · TPS** 用同一轮中相邻两次回报的累计输出 token 增量除以间隔秒数，包含工具调用及等待时间。
-- **隐藏原生上下文圆环**只控制 Codex 自带的圆环。即使关闭胶囊，圆环也会保持隐藏。只要 Codex 仍提供原生控件，悬停胶囊的「上下文」即可查看原生详情。
+首次获得数据前，胶囊保持隐藏。收到数据后，只展示已有读数的指标。胶囊优先放在权限按钮旁，空间不足或与输入区重叠时自动换行，空间恢复后回到原位。
 
-开始新一轮、切回对话或唤醒窗口时，胶囊可先显示该会话上次的有效值，收到新数据后再更新。独立窗口也支持恢复。首次没有读数或无法确认所属会话时，缺失项显示「—」。
+同一会话再次发送、等待或重试时，速度、TTFT 和缓存保持原样，各自收到新数据后直接更新。连续多轮没有新读数时，窗口仍保留最近一次可核实的值。详情卡标出沿用的读数，这些值不参与本轮计算。开启本地增强统计后，漏收开始事件时也能从会话记录中找回相邻的已完成轮次。
 
-胶囊只使用本窗口收到的用量数字和界面标识，按主机和会话在内存中保留最多 256 组读数。重载窗口后重新采样。不读取聊天正文或会话文件，不额外请求接口。
+- **精简**显示上下文环、速度和延迟，缓存放在卡片里。**标准**保留缓存和上下文百分比开关。**完整**增加上下文容量和最近请求的输出量。窄窗口会自动换行。
+- **上下文**优先用当前轮次最近一次请求的实际 Token 总量和模型窗口计算。仅有原生百分比时，估算的 Token 数标记为「≈」。剩余窗口不代表距离自动压缩的精确余量。「隐藏原生上下文圆环」只影响原生控件。
+- **缓存命中率**默认显示会话累计，也可选择本次请求。两种比例各自采用缓存输入除以总输入，不重复累计缓存。
+- **输出速度**默认用相邻报告的输出增量除以时间间隔，含工具与等待。胶囊统一显示 TTFT。官方值尚未返回时，按首条回复开始时间估算，详情卡会标明「TTFT 估算」。收到可靠的最终回复计数和时间戳后，优先展示该条消息的平均生成速度。短于 500 毫秒或超过 600 tok/s 的样本回退到平均值。它不代表服务端瞬时解码速度。
+
+**本地增强统计默认关闭。** 默认仅使用当前窗口的事件和界面标识，最多在内存中保留 256 组会话读数。打开增强后，现有守护进程通过本机 Codex 的 `state_5.sqlite` 只读定位当前会话，首次读取 JSONL 末尾最多 4 MiB，后续增量读取。记录可能包含消息正文，解析后仅保留统计数值及定位所需的内存状态，不记录、上传或向页面传递正文。关闭后停止读取并释放缓存。
+
+增强统计可在轮次完成后用官方 TTFT 替换估算值，展示最终消息 Token、整轮平均速度、工具次数和本轮用量。只读索引依赖可用的 Node 原生 SQLite。远程会话、记录缺失或版本不兼容时回退到窗口数据，无法核实的项目留空或显示「—」。切换窗口后只恢复可核实归属的读数。
 
 ### 首页 Token 用量热力图
 
@@ -231,7 +243,7 @@ npm run probe
 
 ### 界面热更新
 
-v0.4.2 提供签名界面包。以下步骤适用于 Windows 和 Linux，保留现有后台。
+v0.4.4 提供签名界面包。以下步骤适用于 Windows 和 Linux，保留现有后台。
 
 1. 按 **Alt + Shift + P**，进入 **系统 → 界面热更新**。点击 **检查更新** 才会请求 [项目的正式发布版本](https://github.com/XiGuaOhh/codex-prism/releases)。启动、打开面板和空闲时都不会自动检查。
 2. 核对版本和大小，选择更新并确认。确认后，守护进程下载界面包，验证维护者签名、版本和文件列表，再在已连接的主窗口、独立对话窗口切换。无需关闭 Codex。壁纸可能短暂重新载入。请先完成壁纸导入。

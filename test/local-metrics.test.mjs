@@ -1,0 +1,134 @@
+/* Codex Prism · GPL-3.0-only · Local numeric snapshots. No real profile access. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { createMetricsReader } from '../src/daemon/local-metrics.mjs';
+import { normalizeConfig } from '../src/config/schema.mjs';
+
+const thread='11111111-1111-4111-8111-111111111111';
+const turn='22222222-2222-4222-8222-222222222222';
+const other='33333333-3333-4333-8333-333333333333';
+const line=(type,data={})=>JSON.stringify({timestamp:'2026-12-23',type:'event_msg',
+  payload:{type,turn_id:turn,...data}})+'\n';
+const count=(n,o)=>({input_tokens:n,cached_input_tokens:n/2,total_tokens:n+o,
+  output_tokens:o,reasoning_output_tokens:o/5});
+const report=(last,total)=>JSON.stringify({type:'event_msg',payload:{type:'token_count',
+  info:{model_context_window:8000,total_token_usage:total,last_token_usage:last}}})+'\n';
+
+async function setup(t,unsafe=false){
+  let DatabaseSync;
+  try { ({DatabaseSync}=await import('node:sqlite')); }
+  catch { t.skip('Runtime without node:sqlite'); return; }
+  const dir=mkdtempSync(path.join(os.tmpdir(),'prism-metrics-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const parent=path.join(dir,unsafe?'outside':'sessions','2026','12','23');
+  mkdirSync(parent,{recursive:true});
+  const file=path.join(parent,'rollout-2026-12-23T01-02-03-'+thread+'.jsonl');
+  const db=new DatabaseSync(path.join(dir,'state_5.sqlite'));
+  db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY,rollout_path TEXT)');
+  db.prepare('INSERT INTO threads VALUES (?,?)').run(thread,file);
+  db.close();
+  return {file,read:createMetricsReader(dir)};
+}
+
+test('local metrics require explicit boolean consent and a supported mode',()=>{
+  for(const v of [undefined,null,'true',1,false]){
+    assert.equal(normalizeConfig({localMetrics:v}).localMetrics,false);
+  }
+  assert.equal(normalizeConfig({localMetrics:true}).localMetrics,true);
+  assert.equal(normalizeConfig({usageMode:'obsolete'}).usageMode,'standard');
+  for(const usageMode of ['compact','standard','full'])assert.equal(normalizeConfig({usageMode}).usageMode,usageMode);
+});
+
+test('local metrics match exact thread/turn, skip partial lines and expose only counters',async t=>{
+  const f=await setup(t); if(!f)return;
+  const {file,read}=f;
+  writeFileSync(file,line('task_started',{turn_id:other})+report(count(100,20),count(100,20))+
+    line('task_started')+line('item_completed',{item:{type:'CommandExecution',command:'private'}})+
+    report(count(200,50),count(300,70))+report(count(200,50),count(300,70))+
+    line('item_completed',{item:{type:'AgentMessage',phase:'commentary'},content_token_count:30})+
+    line('item_completed',{item:{type:'AgentMessage',phase:'final_answer',content:'private'},
+      started_at_ms:1000,completed_at_ms:3000,content_token_count:40}));
+  const end=line('task_complete',{time_to_first_token_ms:230,duration_ms:4600,last_agent_message:'private'});
+  appendFileSync(file,end.slice(0,37));
+  let result=await read(thread,turn);
+  assert.equal(result.complete,undefined);
+  assert.equal(result.messageTokens,40);
+  assert.equal(result.messageMs,2000);
+  assert.equal(result.tools,1);
+  assert.equal(result.reports,1);
+  assert.equal(result.capacity,8000);
+  assert.equal(result.session.output,70);
+  assert.equal(result.round.output,50);
+  assert.equal(result.round.input,200);
+  assert.equal(result.round.reasoning,10);
+  appendFileSync(file,end.slice(37));
+  result=await read(thread,turn);
+  assert.equal(result.ttft,230);
+  assert.equal(result.duration,4600);
+  assert.equal(result.complete,true);
+  assert.equal(JSON.stringify(result).includes('private'),false);
+  assert.equal(await read(thread,thread),null);
+  assert.equal(await read(other,turn),null);
+  assert.equal(await read('../sessions',turn),null);
+  await read(thread,turn);
+  writeFileSync(file,line('task_started',{turn_id:other}));
+  assert.equal(await read(thread,turn),null);
+});
+
+test('local metrics restore only the adjacent completed turn and ignore retry counters',async t=>{
+  const f=await setup(t); if(!f)return;
+  const {file,read}=f;
+  const old=count(100,20),fresh=count(200,50);
+  writeFileSync(file,line('task_started',{turn_id:other})+report(old,old)+
+    line('item_completed',{turn_id:other,item:{type:'AgentMessage',phase:'final_answer',content:'private'},
+      started_at_ms:1000,completed_at_ms:3000,content_token_count:40})+
+    line('task_complete',{turn_id:other,time_to_first_token_ms:1234,duration_ms:3200,last_agent_message:'private'}));
+  assert.equal(await read(thread,turn),null);
+  appendFileSync(file,line('task_started')+line('item_completed',{item:{type:'UserMessage'}}));
+  let result=await read(thread,turn);
+  assert.equal(result.previous?.ttft,1234);
+  assert.equal(result.previous.messageTokens,40);
+  assert.equal(result.previous.messageMs,2000);
+  assert.equal(result.previous.round.output,20);
+  assert.equal(result.previous.session.cached,50);
+  assert.equal(result.ttft,undefined);
+  assert.equal(result.session,undefined);
+  assert.equal(JSON.stringify(result).includes('private'),false);
+  assert.equal(JSON.stringify(result).includes(other),false);
+  appendFileSync(file,report(old,old)+line('task_started')+report(old,old));
+  result=await read(thread,turn);
+  assert.equal(result?.session,undefined);
+  assert.equal(result?.previous?.ttft,1234);
+  appendFileSync(file,report(fresh,count(300,70)));
+  result=await read(thread,turn);
+  assert.equal(result.reports,1);
+  assert.equal(result.round.output,50);
+  assert.equal(result.previous.ttft,1234);
+  appendFileSync(file,line('task_complete',{time_to_first_token_ms:5400,duration_ms:9000}));
+  result=await read(thread,turn);
+  assert.equal(result.ttft,5400);
+  assert.equal(result.previous,undefined);
+  assert.equal((await read(thread,other)).ttft,1234);
+});
+
+test('local metrics never bridge an incomplete or unrelated turn to recover a preview',async t=>{
+  const f=await setup(t); if(!f)return;
+  const {file,read}=f;
+  writeFileSync(file,line('task_started',{turn_id:other})+report(count(100,20),count(100,20))+
+    line('task_complete',{turn_id:other,time_to_first_token_ms:300})+
+    line('task_started',{turn_id:thread})+line('task_complete',{turn_id:thread,thread_id:other,time_to_first_token_ms:600})+
+    line('task_started')+line('item_completed',{item:{type:'UserMessage'}}));
+  const result=await read(thread,turn);
+  assert.equal(result.previous,undefined);
+  assert.equal(result.ttft,undefined);
+  assert.equal(result.session,undefined);
+});
+
+test('local metrics reject indexed paths outside the sessions directory',async t=>{
+  const f=await setup(t,true); if(!f)return;
+  writeFileSync(f.file,line('task_started')+line('task_complete',{time_to_first_token_ms:1}));
+  assert.equal(await f.read(thread,turn),null);
+});

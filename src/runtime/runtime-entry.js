@@ -142,7 +142,7 @@ function viewPreferences() {
       // After installing the full build, carry over the hot UI choices on
       // the first explicit save. No writes during startup or host sync.
       const out=saved ? merge(patch,select(config)) : patch;
-      if(!sendHost({type:'patchConfig',patch:out}))return dock.offline();
+      if(!sendHost({type:'patchConfig',patch:out,...(Object.hasOwn(out,'localMetrics')?{access:updateAccess}:{})}))return dock.offline();
       if(saved)clear();
       if(migrate)clearSwitches();
       if(migrateRing)clearRing();

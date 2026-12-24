@@ -1278,7 +1278,7 @@ const mascotRig = (function (G) {
     let tickIdx = 0;
     let disposed = false;
     // Unlike parking, idle rest retains the last rendered frame and backing stores.
-    let parked = false, resting = false, scrolling = false, restTimer = 0;
+    let parked = false, resting = false, scrollMode = null, restTimer = 0;
     let vramReclaimed = false;
     const isHostDetached = () => !!(hostEl?.isConnected === false);
     const isVramSleepState = () => Boolean(disposed || parked || isDocHidden() || isHostSleeping() || isHostDetached());
@@ -3766,7 +3766,12 @@ const mascotRig = (function (G) {
     const faceToward = (from, to) => (!from || !to || to.x >= from.x ? 'right' : 'left');
 
     const isQS = (now = nowMs()) => dozing && !stageBusy() && !hasDozeTransition(now) && dAt > 0 && now - dAt >= qMs;
-    const isHbPaused = (now = nowMs()) => (scrolling && !inTrans()) || (resting && !inTrans() && !hasDozeTransition(now)) || isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() || (isWindowBlurred() && !inTrans()) || (reducedMotion && !inTrans()) || (isQS(now) && !inTrans());
+    // Chat scrolling keeps awake pets moving without resetting their sleep deadlines.
+    const isHbPaused = (now = nowMs()) => {
+      const holdIdle = resting && (scrollMode !== 'chat' || dozing) && !hasDozeTransition(now);
+      return isHostDetached() || parked || isDocHidden() || isHostSleeping() || isPpOpen() ||
+        (!inTrans() && (scrollMode === 'sidebar' || holdIdle || isWindowBlurred() || reducedMotion || isQS(now)));
+    };
     const onHeartbeat = () => {
       if (disposed) return;
       const now = nowMs();
@@ -4161,7 +4166,7 @@ const mascotRig = (function (G) {
     regEvs(hostEl, [['pointerenter', onApproach, { passive: true }], ['pointermove', onApproach, { passive: true }]]);
     const onSbPointer = (evt) => {
       // A sidebar hit cannot be the conversation's scroll-to-bottom button.
-      if (scrolling && evt.type==='pointermove' && !sbYield && !hostEl.contains(evt.target) &&
+      if (scrollMode && evt.type==='pointermove' && !sbYield && !hostEl.contains(evt.target) &&
           !evt.target?.closest?.('[data-scroll-to-bottom],[data-thread-scroll-to-bottom]')) return;
       if (!disposed) setSbYield(!evt.target?.closest?.('[data-sidebar-navigation-root],[data-app-action-sidebar-scroll]') &&
         isPtOverScrollBottom(evt.clientX, evt.clientY));
@@ -4518,10 +4523,11 @@ const mascotRig = (function (G) {
         };
       },
       getDebugState() { const snap = this.getLayoutSnapshot(); return { ...snap, habitat: { ...snap.habitat, preview: habitatPreview } }; },
-      // Leave drag physics, sleep deadlines and the current canvas intact.
-      scrollHold(on) {
-        if (disposed || scrolling === on) return;
-        scrolling = on;
+      scrollHold(mode) {
+        if (disposed || scrollMode === mode) return;
+        scrollMode = mode;
+        // Pointer capture survives pointer-events:none until explicitly released.
+        if (mode === 'chat') releaseAllDrags();
         syncHeartbeat();
       },
       rest(on) {

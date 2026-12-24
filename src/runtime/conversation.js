@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
@@ -33,6 +34,7 @@ function mountConversation() {
     paper.reading(reading);
     resting=reading && config.onDemand;
     mascot.rest(resting);
+    syncDrift();
     if (resting && !streaming) {
       rim?.cancelPendingRaf();
       if (last) {cancelAnimationFrame(frameId); frameId=wakeUntil=0;}
@@ -49,11 +51,11 @@ function mountConversation() {
     rimDirty=true;
     if(!paused())syncRim();
   });
-  const controls = mountComposerControls(open => { pickerOpen = open; hold(180); });
+  const controls = mountComposerGroup(open => { pickerOpen = open; hold(180); });
   let taskTimer=0;
   const tasks = mountTaskSignals(scheduleTaskScan);
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
-  const watchFor = composerSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ',' + taskKeyNode;
+  const watchFor = composerSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-composer-rail], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ',' + taskKeyNode;
   const watchWithDetails = watchFor + ',' + taskDetails;
   const removedWithDetails = taskApproval + ',' + taskDetails;
   const active = new Set();
@@ -126,10 +128,10 @@ function mountConversation() {
     }
     rim.rescanNow();
   }
-  // The home field keeps a slow clock of its own. Typing and sidebar
+  // The glyph field keeps a slow clock of its own. Typing and sidebar
   // traversal may cancel the full scene without cancelling the next glyph.
   function canDrift(){
-    return home && glyphs && glyphs.mode!=='none' && !disposed && !sleeping && !doc.hidden &&
+    return (home || (config.ripple==='all' && !resting)) && glyphs && glyphs.mode!=='none' && !disposed && !sleeping && !doc.hidden &&
       !away && !scrollingList && !config.performanceMode && moving();
   }
   function stopDrift(){
@@ -140,7 +142,7 @@ function mountConversation() {
   function syncDrift(){
     if(!canDrift())return stopDrift();
     if(driftTimer || driftFrame)return;
-    const delay=glyphs.mode==='2d'?200:resting?160:100;
+    const delay=!home ? 240 : glyphs.mode==='2d'?200:resting?160:100;
     driftTimer=setTimeout(()=>{
       driftTimer=0;
       if(!canDrift())return;
@@ -159,8 +161,9 @@ function mountConversation() {
     warmupId = 0;
     if (disposed || !resting || streaming || paused() || doc.hidden || !pane?.isConnected ||
         !sky || home || parkedField || glyphs || config.ripple !== 'home') return;
-    const cols = Math.ceil(pane.clientWidth / rippleCore.RIPPLE.cellWidth);
-    const rows = Math.ceil(pane.clientHeight / rippleCore.RIPPLE.cellHeight);
+    const fieldHost = layer?.parentElement || pane;
+    const cols = Math.ceil(fieldHost.clientWidth / rippleCore.RIPPLE.cellWidth);
+    const rows = Math.ceil(fieldHost.clientHeight / rippleCore.RIPPLE.cellHeight);
     if (!cols || !rows) return;
     const canvas = doc.createElement('canvas');
     canvas.width = canvas.height = 1;
@@ -183,7 +186,7 @@ function mountConversation() {
     sky = glyphs = waves = layer = gridKey = pointer = null;
     skyKey=''; needsPaint=false; wakeUntil=last=0;
   }
-  function syncSky() {
+  function syncSky(fieldHost) {
     const field = !config.performanceMode && (config.ripple === 'all' || (home && config.ripple === 'home'));
     if (config.performanceMode && (sky || glyphs || parkedField)) releaseSky();
     if (!config.enabled || config.intensity === 0) return releaseSky();
@@ -207,13 +210,13 @@ function mountConversation() {
       layer.className = 'cp-atmosphere';
       layer.setAttribute('aria-hidden','true');
     }
-    if (layer.parentElement !== pane) {
-      pane.prepend(layer);
+    if (layer.parentElement !== fieldHost) {
+      fieldHost.prepend(layer);
       skyKey = '';
     }
     setAttr(layer,'data-home',+home);
     if (config.performanceMode) return;
-    const w = pane.clientWidth, h = pane.clientHeight;
+    const w = fieldHost.clientWidth, h = fieldHost.clientHeight;
     const key=[w,h,devicePixelRatio,home,field,config.ambientGlow].join('/');
     if (!w || !h || skyKey===key) return;
     skyKey=key;
@@ -292,7 +295,7 @@ function mountConversation() {
       rim?.invalidateGeometry();
     }
     controls.scrollHold(false);
-    mascot.scrollHold(false);
+    mascot.scrollHold(null);
     paper.scrolling(false);
     if(!disposed && !sleeping && !typing)glass.flush();
   }
@@ -314,17 +317,18 @@ function mountConversation() {
       scrolled=true;
       suspendPaint();
       controls.scrollHold(true);
-      mascot.scrollHold(config.adaptiveFps);
+      if(!chat && config.adaptiveFps)mascot.scrollHold('sidebar');
       paper.scrolling(true);
     }
     if(chat && !inChat){
       inChat=true;
+      mascot.scrollHold('chat');
       composer.setAttribute('data-cp-scrolling','');
     }
     settle.extend();
   }
   function scroll(ev) {
-    if(!config.enabled || disposed || sleeping || doc.hidden || (config.performanceMode && !config.freezeOnScroll))return;
+    if(!config.enabled || disposed || sleeping || doc.hidden || (config.performanceMode && !config.freezeOnScroll && !config.mascot.enabled))return;
     const node=ev.target;
     if(!node?.nodeType)return;
     if(ev.type==='wheel' && (ev.ctrlKey || (!ev.deltaX && !ev.deltaY) ||
@@ -332,7 +336,9 @@ function mountConversation() {
     if(node.closest?.(sidebarSurface))return beginScroll(false);
     if(!composer || !pane || composer.contains(node) ||
        (node!==doc && !pane.contains(node) && !node.contains?.(pane)))return;
-    beginScroll(true);
+    // A second transcript can share the same main pane.
+    const rail=node.closest?.('[data-app-action-timeline-scroll]');
+    beginScroll(!rail || rail.contains(composer));
   }
   function wake(duration = 0) {
     if (!pane || !layer || doc.hidden || disposed || config.performanceMode) return;
@@ -409,7 +415,7 @@ function mountConversation() {
     if (!glyphs) return;
     const now = performance.now();
     if (!press && now - lastPointer < 30) return;
-    const r = pane.getBoundingClientRect();
+    const r = layer.getBoundingClientRect();
     pointer = { x: ev.clientX-r.left,y:ev.clientY-r.top };
     lastPointer = now;
     if (press) waves.disturb(Math.floor(pointer.x/7), Math.floor(pointer.y/15));
@@ -425,7 +431,8 @@ function mountConversation() {
       const r = el.getBoundingClientRect();
       return r.width > 90 && r.height > 10 && r.top < innerHeight && r.bottom > 0 && el.querySelector('.ProseMirror,[contenteditable="true"],textarea');
     });
-    const next = visible.find(el => el.contains(doc.activeElement)) || visible.at(-1);
+    const next = visible.find(el => el.contains(doc.activeElement)) ||
+      (visible.length>1 && visible.includes(composer) ? composer : visible.at(-1));
     const main = next?.closest('[data-app-shell-main-surface],main') || next?.closest('[data-app-shell-main-pane]');
     const same = next && composer === next;
     pendingScan=false;
@@ -436,7 +443,10 @@ function mountConversation() {
       pointer = null;
       pane = main;
     }
-    const targets = new Set([...candidates, ...(pane ? [pane] : [])]);
+    // A summary panel can resize independently of the outer window.
+    const split = next?.closest('[data-app-shell-main-pane][data-app-shell-workspace-layout="split"]');
+    const fieldHost = split && main?.contains(split) && split.clientWidth && split.clientHeight ? split : main;
+    const targets = new Set([...candidates, ...(pane ? [pane,fieldHost] : [])]);
     syncThreadFade(composer);
     for (const el of observed) if (!targets.has(el)) { resize.unobserve(el); observed.delete(el); }
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
@@ -451,10 +461,10 @@ function mountConversation() {
     streaming = running;
     focused = !!composer?.contains(doc.activeElement);
     feedback.apply(composer,pane,task);
-    controls.apply(composer);
+    controls.apply(visible,composer,running);
     glass.apply(composer);
     syncRim();
-    syncSky();
+    syncSky(fieldHost);
     if (start) {
       glyphs?.triggerLiftoffBurst();
       wake(1420);
@@ -502,7 +512,10 @@ function mountConversation() {
       }
       // A recycled list can remove the selected row without changing its
       // attributes. Check cached references only, never scan the sidebar.
-      if(change.removedNodes.length)controls.checkView();
+      if(change.removedNodes.length){
+        controls.checkView();
+        if(controls.detached())scheduleScan();
+      }
       // Virtualized navigation rows never contain a conversation surface.
       if (change.target.closest?.(sidebarSurface)) continue;
       // Cached pages reconcile when activated. Their background task traffic
@@ -528,7 +541,7 @@ function mountConversation() {
         }
         // The last layout pass can predate a task started during auto-scroll.
         // Follow that task even when a reused button leaves the control set.
-        if (change.attributeName !== 'aria-label' || (details && tasks.active && change.target.closest('[data-turn-summary-slot],[data-turn-disclosure-button]')) || (composer?.contains(change.target) &&
+        if (change.attributeName !== 'aria-label' || (controls.split() && change.target.closest(composerSel)) || (details && tasks.active && change.target.closest('[data-turn-summary-slot],[data-turn-disclosure-button]')) || (composer?.contains(change.target) &&
             (change.target.matches(taskControls) || (tasks.active && change.target.matches('button'))))) scheduleTaskScan();
         continue;
       }

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Windows update recovery by Ghost1827 (#14). */
 /**
@@ -6,6 +7,7 @@
  * and cleans up cleanly on stop/uninstall.
  * Licensed under GPL-3.0-only
  */
+import { createMetricsReader } from './local-metrics.mjs';
 import { createEngine } from './wallpaper-engine/service.mjs';
 import { recovery } from './update-recovery.mjs';
 import crypto from 'node:crypto';
@@ -191,6 +193,31 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     }
   }
 
+  function clearReaders() {
+    for (const entry of sessions.values()) entry.metrics = null;
+  }
+  async function metricsSnapshot(entry, msg) {
+    if (msg.access !== UPDATE_ACCESS || !Number.isSafeInteger(msg.serial) ||
+        !readConfig(homeDir).localMetrics) return;
+    // Each visible composer needs its own cursor and pending read. Keep the
+    // number of readers bounded even when a tab changes thread repeatedly.
+    const readers = entry.metrics ??= {};
+    const channel = msg.side === true ? 'side' : 'main';
+    const job = readers[channel] ??= {read:createMetricsReader()};
+    job.pending = msg;
+    if (job.busy) return;
+    job.busy = true;
+    try {
+      while (job.pending && entry.metrics === readers && !entry.session.closed && !stopping) {
+        const {thread,turn,serial} = job.pending;
+        job.pending = null;
+        const data = await job.read(thread,turn);
+        if (entry.metrics !== readers || stopping || entry.session.closed || !readConfig(homeDir).localMetrics) return;
+        if (!job.pending) await entry.session.evaluate(
+          'window.__codexPrismMetrics?.('+serial+','+JSON.stringify(data)+')');
+      }
+    } finally { job.busy = false; }
+  }
   function handleBindingPayload(entry, rawPayload) {
     let msg;
     try {
@@ -199,7 +226,15 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       return;
     }
     const type = String(msg?.type || '');
-    if (!entry.ready || entry.session.closed || stopping) return;
+    if (entry.session.closed || stopping) return;
+    // A slow wallpaper transfer can outlast both initial reads. The mounted
+    // UI can request its own counters as soon as the binding is installed.
+    // metricsSnapshot still checks the instance and opt-in on every read.
+    if (type === 'metricsSnapshot' && (entry.ready || entry.attaching)) {
+      void metricsSnapshot(entry,msg).catch(()=>{}); // Optional, fail back to window data.
+      return;
+    }
+    if (!entry.ready) return;
     if(type==='engineGallery' && entry.mainWindow) return void engine.open(entry);
     if (type==='enginePreferences') return engine.save(entry,msg);
     if (type==='uiUpdate' || type==='repairShortcutIcon') {
@@ -221,6 +256,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     if (type === 'patchConfig') {
       const patch = msg.patch;
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      if (Object.hasOwn(patch,'localMetrics') && msg.access !== UPDATE_ACCESS) return;
+      if (patch.localMetrics === false) clearReaders();
       if (patch.wallpaper && typeof patch.wallpaper !== 'object') return;
       if (patch.wallpaper) {
         const { wallpaper } = readConfig(homeDir);
@@ -234,6 +271,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       return;
     }
     if (type === 'resetConfig') {
+      clearReaders();
       const cur = readConfig(homeDir);
       const def = createDefaultConfig();
       // Preserve imported wallpaper reference unless user removes it explicitly
@@ -363,6 +401,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     }
 
     const cfg = readConfig(homeDir);
+    if (!cfg.localMetrics) clearReaders();
     const nextCfgRev = computeConfigRev(cfg);
     try {
       lastBundle = compileRuntimeBundle(cfg,updater.ui);
@@ -396,7 +435,8 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
       if (Date.now() - lastBareCheckAt > 15000) {
         lastBareCheckAt = Date.now();
         try {
-          const info = await probeCodexPackage({ force: true });
+          // Windows discovery already refreshes its package probe on this interval.
+          const info = await probeCodexPackage({ force: process.platform !== 'win32' });
           bareCodexRunning = Boolean(info?.bareCodexRunning);
           recover(info);
         } catch {

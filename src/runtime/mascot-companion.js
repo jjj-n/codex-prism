@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · 2026-12-14
  * The stage is a sibling of the clipped editor, never part of its editable DOM. */
 const petKinds = Object.freeze(['cat','clawd','dragon','whale']);
@@ -13,7 +14,78 @@ function mountMascotCompanion() {
   let previewTimer, releaseTimer, preview, live='idle', station='';
   const species = { cat: 'k', clawd: 'c', whale: 'w', dragon: 'd' };
   const camps = { cat: 'gemini', clawd: 'claude', whale: 'deepseek', dragon: 'gpt' };
+  // The animation budget follows scroll activity, but hit testing and
+  // opacity follow the active transcript's position, including while idle.
+  let transcript=null, column=null;
+  const transcriptSize=new ResizeObserver(syncGhost);
+  const atBottom=rail=>rail.scrollHeight-rail.clientHeight-rail.scrollTop<=1;
+  function syncGhost(){
+    if(!stage)return;
+    stage.toggleAttribute('data-cp-ghost',!!transcript && transcript.clientHeight>0 && !atBottom(transcript));
+  }
+  function followTranscript(next){
+    const content=next?.firstElementChild || null;
+    if(transcript===next && column===content)return;
+    transcript?.removeEventListener('scroll',syncGhost);
+    transcriptSize.disconnect();
+    transcript=next;
+    column=content;
+    if(transcript){
+      transcript.addEventListener('scroll',syncGhost,{passive:true});
+      transcriptSize.observe(transcript);
+      if(column)transcriptSize.observe(column);
+    }
+    syncGhost();
+  }
+  // Queued instructions live on a composer rail. Once accepted the same
+  // instruction can be the last user bubble in the streaming transcript.
+  // Move the whole stage, never the editor or the native message elements.
+  let rails=[], bubble=null;
+  const watched=new Set();
+  const messageSize=new ResizeObserver(placeAboveMessages);
+  function clearPlacement(){
+    followTranscript(null);
+    messageSize.disconnect();
+    watched.clear();
+    rails=[];bubble=null;
+    stage?.style.removeProperty('top');
+  }
+  function placeAboveMessages(){
+    if(!anchor?.isConnected || !stage)return;
+    if(!rails.length && !bubble){
+      stage.style.removeProperty('top');
+      return;
+    }
+    const base=anchor.getBoundingClientRect(),zoom=anchor.currentCSSZoom || 1;
+    let edge=base.top,shift=false;
+    function avoid(node){
+      if(!node.isConnected || node.closest('[inert],[aria-hidden="true"]'))return;
+      const r=node.getBoundingClientRect();
+      if(!r.width || !r.height || r.right<=base.left || r.left>=base.right ||
+          r.top>=edge+9*zoom || r.bottom<=edge-54*zoom)return;
+      edge=Math.min(edge,r.top);
+      shift=true;
+    }
+    // Start at the bottom so stacked messages leave a single clear ledge.
+    for(let i=rails.length-1;i>=0;i--)avoid(rails[i]);
+    if(bubble)avoid(bubble);
+    const top=shift?-(stage.offsetHeight+4+Math.ceil((base.top-edge)/zoom))+'px':'';
+    if(stage.style.top!==top)stage.style.top=top;
+  }
+  function followMessages(turn){
+    const scope=anchor.closest('[data-codex-composer-root],[data-thread-composer-backdrop],[data-thread-find-composer]') || anchor;
+    rails=[...scope.querySelectorAll('[data-composer-rail]:not([data-composer-rail-placement="below"])')];
+    const prompts=turn?.querySelectorAll('[data-user-message-bubble]');
+    bubble=prompts?.[prompts.length-1] || null;
+    const next=new Set([scope,...rails]);
+    if(bubble){next.add(turn);next.add(bubble);}
+    if(rails.length || bubble)next.add(anchor);
+    for(const el of watched)if(!next.has(el)){messageSize.unobserve(el);watched.delete(el);}
+    for(const el of next)if(!watched.has(el)){messageSize.observe(el);watched.add(el);}
+    placeAboveMessages();
+  }
   function release() {
+    clearPlacement();
     cancelAnimationFrame(placementFrame);
     clearTimeout(releaseTimer);
     releaseTimer = 0;
@@ -64,12 +136,25 @@ function mountMascotCompanion() {
     },2600);
     return true;
   }
-  let idle=false, scrolling=false;
-  function scrollHold(value){
-    scrolling=value;
-    if(!rig || stage.hasAttribute('data-cp-scroll-hold')===value)return;
-    setAttr(stage,'data-cp-scroll-hold',value?'':null);
-    rig.scrollHold(value);
+  let idle=false, scrollMode=null;
+  function scrollHold(mode){
+    scrollMode=mode;
+    if(!rig || stage.getAttribute('data-cp-scroll-hold')===mode)return;
+    setAttr(stage,'data-cp-scroll-hold',mode);
+    rig.scrollHold(mode);
+    if(!mode && bubble)placeAboveMessages();
+  }
+  // The first wheel event still targets the floating pet, outside the
+  // transcript's scroll chain. Later events hit the transcript directly.
+  function wheelOverPet(event){
+    if(scrollMode!=='chat' || !event.cancelable || event.defaultPrevented ||
+       event.ctrlKey || event.metaKey || event.shiftKey || !event.deltaY)return;
+    const rail=event.currentTarget.closest('[data-app-action-timeline-scroll]');
+    if(!rail || rail.scrollHeight<=rail.clientHeight)return;
+    const unit=event.deltaMode===1 ? parseFloat(getComputedStyle(rail).lineHeight)||16 :
+      event.deltaMode===2 ? rail.clientHeight : 1;
+    event.preventDefault();
+    rail.scrollBy({top:event.deltaY*unit,behavior:'instant'});
   }
   function rest(value) {
     idle=value;
@@ -79,12 +164,13 @@ function mountMascotCompanion() {
     setAttr(stage,'data-cp-resting',hold?'':null);
     rig.rest(hold);
   }
-  function apply(composer, task, activity, demo=false) {
+  function apply(composer, task, activity, demo=false, turn=null) {
     const pet = config.mascot;
     const target = composer?.parentElement;
     if (!config.enabled || !pet.enabled) return release();
     if (!target) {
       if (stage && !releaseTimer) {
+        clearPlacement();
         stage.remove();
         anchor?.removeAttribute('data-cp-stage-parent');
         anchor = null;
@@ -101,6 +187,7 @@ function mountMascotCompanion() {
       stage = doc.createElement('div');
       stage.id = 'codex-prism-mascot-host';
       stage.className = 'cp-dual-stage';
+      stage.addEventListener('wheel',wheelOverPet,{passive:false});
       // Layout reads can commit the left origin before the rig assigns its
       // home transforms. Give the positions one paint before enabling walks.
       stage.setAttribute('data-cp-placing','');
@@ -108,15 +195,21 @@ function mountMascotCompanion() {
         placementFrame=requestAnimationFrame(()=>stage.removeAttribute('data-cp-placing'));
       });
     }
+    const rail=target.closest('[data-thread-scroll-footer]')?.closest('[data-app-action-timeline-scroll]') || null;
     if (stage.parentElement !== target) {
       anchor?.removeAttribute('data-cp-stage-parent');
       anchor = target;
       clearTimeout(previewTimer);
       preview = null;
       if (getComputedStyle(anchor).position === 'static') anchor.setAttribute('data-cp-stage-parent', '');
+      // Preserve the bottom only for readers already following the last turn.
+      const pinned=rail?.clientHeight>0 && atBottom(rail);
       anchor.append(stage);
       rig?.resume();
+      if(pinned && !atBottom(rail)) rail.scrollTop=rail.scrollHeight;
     }
+    followTranscript(rail);
+    followMessages(turn);
     const nextTask=moving() && pet.taskReactions ? task : 'idle';
     if (live!==nextTask || !moving() || !pet.taskReactions) {
       clearTimeout(previewTimer); preview=null;
@@ -140,7 +233,7 @@ function mountMascotCompanion() {
     };
     if (!rig) {
       rig = mascotRig.mountDualMascotStage(stage, state);
-      scrollHold(scrolling);
+      scrollHold(scrollMode);
     }
     else rig.setState(state);
     rest(idle);

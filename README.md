@@ -19,9 +19,15 @@
 
 ---
 
+## Platform support
+
+This repository ships packages for Codex Desktop on Windows and Linux. Claude Desktop is currently unsupported.
+
+**macOS**　See the [community Mac port](https://github.com/YZLSHAKE/codex-prism-mac) maintained independently by YZLSHAKE for Apple Silicon on macOS 13 or later. Use its [releases](https://github.com/YZLSHAKE/codex-prism-mac/releases) and built-in updater. The two projects use separate UI update packages.
+
 ## Linux quick start
 
-[Download the Linux archive](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Codex-Prism-v0.4.2-Linux.tar.gz) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/SHA256SUMS.txt)
+[Download the Linux archive](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Linux.tar.gz) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/SHA256SUMS.txt)
 
 Use Node.js 22+ and a native desktop build with the Codex profile. Tested on Ubuntu x86-64 with ChatGPT 26.1212.42035. Prism looks for the desktop package under `/usr/lib/chatgpt` or `/usr/lib/codex`. For a different location, export `PRISM_CODEX_DIR` with the absolute path to the trusted directory containing the desktop executable and `resources/linux-package-metadata.json`. The standalone Codex CLI is insufficient.
 
@@ -39,17 +45,19 @@ node bin/codex-prism.mjs status
 - If status reports `bare-codex-running`, save your work, fully quit the desktop app and reopen **Codex (Prism)**. Prism leaves the current session open. If `notify-send` is unavailable or fails, Prism tries Zenity, KDialog and xmessage in order. If none are installed, run the launch command above to read the prompt in a terminal.
 - Run `node bin/codex-prism.mjs uninstall` to stop Prism and remove its entries. Settings and wallpapers remain in `~/.codex-prism` unless you add `--purge`. Fully quit the desktop app and use its original launcher to close the debugging port. Start menu repair and update recovery are Windows-only.
 
-## Get v0.4.2 for Windows
+## Get v0.4.4 for Windows
 
-[Windows ZIP](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Codex-Prism-v0.4.2-Windows.zip) · [Standalone drive repair](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Drive.cmd) · [Standalone icon repair](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Icon.cmd) · [SHA-256 checksums](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/SHA256SUMS.txt) · [Release notes](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.2)
+[Windows ZIP](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Windows.zip) · [Standalone drive repair](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Drive.cmd) · [Standalone icon repair](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Icon.cmd) · [SHA-256 checksums](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/SHA256SUMS.txt) · [Release notes](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.4)
 
-**What’s new**　Menu text stays readable across light and dark themes. The smooth caret follows the insertion point after zoom and font size changes.
+**What’s new**　Restore conversation wallpaper, improve prompt contrast and leave room for pets above the composer. Choose Appearance → Character ripples → All to keep ripples moving in existing chats.
 
-**Upgrading from an earlier version?** On v0.2.0 through v0.4.1, use **Alt + Shift + P → System → Live UI updates → Check for updates** for this fix. A full installation also updates the background service.
+**Local build**　This version is based on v0.4.4. Merge future updates from source to keep the custom usage capsule, pet placement and animation changes. Activating an official UI package temporarily replaces the local interface.
+
+**Upgrading from an earlier version?** On v0.2.0 through v0.4.3 use **Alt + Shift + P → System → Live UI updates → Check for updates** for UI fixes. All fixes in this release are available through live UI updates.
 
 **New installation or full upgrade**　Extract the ZIP into a permanent folder and run `npm.cmd run install:codex` next to `package.json`. Existing settings and wallpapers are preserved. See the [upgrade guide](./CHANGELOG.md) for Git checkouts.
 
-**Blank Start menu icon?** Download and double-click [Repair-Prism-Icon.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Icon.cmd) once, then reopen Start. Existing users can run the tool without reinstalling, updating the UI or using an administrator account.
+**Blank Start menu icon?** Download and double-click [Repair-Prism-Icon.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Icon.cmd) once, then reopen Start. Existing users can run the tool without reinstalling, updating the UI or using an administrator account.
 
 ### Usage heatmap and Windows recovery
 
@@ -59,7 +67,7 @@ Prism adds input and output, counting cached input once. It uses the latest requ
 
 Only daily totals and session counts for up to 365 days are saved in the local Codex profile. Windows coordinate through transient fingerprints and counters. The heatmap never scans chats, stores session IDs or uploads data. Clear history before uninstalling to delete the calendar.
 
-**Store installs on another drive**　Use a full upgrade or the offline [Repair-Prism-Drive.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.2/Repair-Prism-Drive.cmd) for v0.2.0 through v0.3.5. It locates the installed Prism helper, checks its original hash and keeps a `.prism-backup` copy. It preserves custom files and leaves the official app untouched. If automatic detection fails, place the tool next to the installed Prism `package.json` and run it again.
+**Store installs on another drive**　Use a full upgrade or the offline [Repair-Prism-Drive.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Drive.cmd) for v0.2.0 through v0.3.5. It locates the installed Prism helper, checks its original hash and keeps a `.prism-backup` copy. It preserves custom files and leaves the official app untouched. If automatic detection fails, place the tool next to the installed Prism `package.json` and run it again.
 
 **Rollback**　Keep your previous installation folder. To return to that version, run its installation command again.
 
@@ -67,7 +75,7 @@ Only daily totals and session counts for up to 365 days are saved in the local C
 
 ### Start menu icon
 
-A full v0.4.2 installation saves the installed app icon at `%USERPROFILE%\.codex-prism\CodexPrism.ico`. The shortcut keeps working when Store updates remove older packages. To refresh the copy, press **Alt + Shift + P → System → Start menu icon → Repair icon**.
+A full v0.4.4 installation saves the installed app icon at `%USERPROFILE%\.codex-prism\CodexPrism.ico`. The shortcut keeps working when Store updates remove older packages. To refresh the copy, press **Alt + Shift + P → System → Start menu icon → Repair icon**.
 
 The tool only targets the current user’s **Codex (Prism)** Start menu shortcut. It preserves the name and custom icons. The official app, desktop copies and taskbar pins stay untouched. Rolling back the UI leaves the repair in place.
 
@@ -140,16 +148,20 @@ Color sampling uses a local 40 × 28 thumbnail or one decoded video frame. The r
 
 ### Conversation usage
 
-Open **Alt + Shift + P → Appearance → Conversation usage**. Each switch works independently. The three metrics start on. **Hide native context ring** starts off.
+Open **Alt + Shift + P → Appearance → Conversation usage**. Move the pointer over the capsule for 260 ms or focus it with Tab to see token counts, reasoning share, cache and context. Moving the capsule under a stationary pointer leaves the card closed. Move into the card to inspect it or press Esc to dismiss. It follows the active palette, accent, bubble material, corner and motion preferences.
 
-- **Context capsule** follows the used percentage on the Codex ring. If the ring is unavailable and Prism can verify the current turn, it estimates usage by dividing the latest request's token count by the model's context capacity. The capsule moves below the controls in narrow windows.
-- **Cache hit rate** defaults to **Session**, the ratio of cached input tokens to all input tokens in the conversation. Choose **Latest request** for the latest call. Hover or focus Cache to compare both rates and their token counts. Press Esc to dismiss.
-- **Output speed · TPS** divides the increase in cumulative output tokens by the seconds between two reports in the same turn, including tools and waits.
-- **Hide native context ring** keeps the Codex ring hidden even if you disable the capsule. Hover Context on the capsule for the native tooltip when Codex still supplies the control.
+The capsule stays hidden until the first measurement arrives. Only fields with readings appear. The capsule sits beside the permissions button and moves to its own row when space is tight or the editor would overlap. It returns when there is room.
 
-When you start a turn, return to a conversation or wake a window, the capsule can show the conversation's last valid readings until new data arrives. This works in detached windows too. A dash marks a missing reading when there is no sample or Prism cannot verify which conversation owns it.
+Speed, TTFT and cache values keep their appearance across turns and retries. Each field keeps its last verified reading in the same conversation until a new value replaces it, even across several turns without reports. The details card identifies prior readings. They do not count toward the new turn’s usage or speed. With local metrics enabled, Prism can recover the immediately preceding completed turn even if it missed the start event.
 
-The capsule uses numeric reports already delivered to the window and identifiers in the interface. Each window holds up to 256 sets of readings in memory, keyed by host and conversation. Reloading the window clears them. Prism reads no chat text or session files and makes no extra requests for these metrics.
+- **Compact** keeps the ring, speed and latency together with cache details in the card. **Standard** supports inline cache and context percentages. **Full** adds window capacity and output from the latest request. Narrow windows wrap below the controls.
+- **Context** uses the latest verified request total and model window. Counts estimated from the native percentage alone carry an ≈ mark. Remaining space can differ from the auto-compaction threshold. Hiding the native ring only affects the Codex control.
+- **Cache hit rate** divides cached input by all input, either for the session (default) or for the latest request.
+- **Speed** initially includes tool time and waits between usage reports. The capsule always labels latency as TTFT. The card marks estimates based on the first reply time until an official measurement arrives. Where available, final message token counts and timestamps give average reply speed, excluding samples under 500 ms or above 600 tok/s. This does not measure instantaneous server throughput.
+
+**Local metrics are off by default.** Normally Prism uses only window events and interface identifiers, keeping up to 256 conversation readings in memory. If enabled, the existing daemon uses Node's built-in SQLite to locate the active local rollout via a read-only lookup in `state_5.sqlite`. It reads up to 4 MiB from the tail of the JSONL file, then processes appended records. Records may contain chat text. Only numeric metrics and lookup state remain in memory. No chat text is logged, uploaded or sent to the renderer. Turning this off stops reads and releases the cache.
+
+Local metrics can replace the estimate with official TTFT after completion and recover final reply tokens, turn average speed, tool counts and turn totals. Unavailable or incompatible records and remote conversations fall back to window events. Unknown values are omitted or marked with a dash.
 
 ## Task feedback and rendering
 
@@ -228,7 +240,7 @@ npm run probe
 
 ### Live UI updates
 
-The v0.4.2 signed UI update works on Windows and Linux and keeps the installed background service.
+The v0.4.4 signed UI update works on Windows and Linux and keeps the installed background service.
 
 1. Open **Alt + Shift + P → System → Live UI updates**. Choose **Check for updates** to request the latest [stable GitHub release](https://github.com/XiGuaOhh/codex-prism/releases). There are no automatic checks.
 2. Review the version and size, then confirm. The daemon downloads the UI package and validates the publisher signature, version and file list. It switches connected main and detached chat windows without closing Codex. Wallpapers can briefly reload. Finish any wallpaper import first.

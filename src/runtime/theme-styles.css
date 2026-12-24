@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.2. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
@@ -163,6 +164,13 @@ html:is([data-codex-prism-bubble="aura"],[data-codex-prism-bubble="prism"]) #roo
   border-radius:var(--cp-radius)!important;
   box-shadow:inset 0 1px 0 var(--cp-sheen),inset 0 0 0 1px color-mix(in srgb,var(--cp-tint) 19%,var(--cp-line)),0 5px 18px -8px var(--cp-shade)!important;
 }
+/* Keep native action states and classic message styling intact. */
+html:is([data-codex-prism-bubble="aura"],[data-codex-prism-bubble="prism"]) #root [data-user-message-bubble] .whitespace-pre-wrap.break-words.opacity-70:not([role],button) {
+  opacity:1!important;
+}
+html[data-codex-prism-wallpaper="1"]:is([data-codex-prism-bubble="aura"],[data-codex-prism-bubble="prism"]) #root [data-user-message-bubble] .whitespace-pre-wrap.break-words {
+  text-shadow:0 1px 3px var(--cp-bg),0 0 1px var(--cp-bg);
+}
 html[data-codex-prism-bubble="aura"] #root :is([data-user-message-bubble],.bg-user-message) {
   box-shadow:inset 0 1px 0 var(--cp-sheen),0 1px 22px color-mix(in srgb,var(--cp-tint) 13%,transparent)!important;
 }
@@ -205,8 +213,11 @@ html[data-codex-prism-enabled="1"]:is([data-codex-prism-glow="1"],[data-codex-pr
 }
 .cp-wp-dim { position:absolute; inset:0; background:var(--cp-bg); opacity:var(--codex-prism-dim); }
 html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
-  /* Keep an opaque theme surface beneath the composited wallpaper. */
-  background-color:var(--cp-bg)!important;
+  /* Codex copies theme attributes and stylesheets into transparent comment
+     windows. Only the document that owns the wallpaper needs an opaque base. */
+  &:has(> body > #codex-prism-wallpaper-layer) {
+    background-color:var(--cp-bg)!important;
+  }
   --cp-panel:color-mix(in srgb,var(--cp-card) calc(var(--codex-prism-panel-alpha)*100%),transparent);
   --cp-bubble:color-mix(in srgb,color-mix(in srgb,var(--cp-tint) 16%,var(--cp-card)) calc(var(--codex-prism-bubble-alpha)*100%),transparent);
   & body, & #root { background:transparent!important; }
@@ -215,6 +226,8 @@ html[data-codex-prism-enabled="1"][data-codex-prism-wallpaper="1"] {
   }
   /* This is a sibling behind main, not an ancestor of it. Keep its outline. */
   & #root [data-app-shell-surface-backing] { background:transparent!important; }
+  /* 26.1218 paints the same opaque fill on ::before. Leave ::after intact. */
+  & #root [data-app-shell-surface-backing]::before { background-color:transparent!important; }
   & #root [data-app-shell-main-surface] [data-app-shell-fade] {
     background:transparent!important;
     backdrop-filter:blur(7px);
@@ -282,6 +295,10 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
   background:color-mix(in srgb,var(--cp-tint) 88%,var(--cp-ink));
 }
 @keyframes cp-blink { 0%,32%,100% {opacity:1} 58%,74% {opacity:.12} }
+/* The floating footer already reserves its own height. Leave additional
+   room at the end of the scrollable transcript for the pet row only. */
+html[data-codex-prism-enabled="1"] #root [data-app-action-timeline-scroll]:has([data-thread-scroll-footer] .cp-dual-stage)
+  > :first-child > [data-thread-user-message-navigation-content] { margin-block-end:38px; }
 .cp-dual-stage {
   position:absolute; inset-inline:0; top:-75px; height:84px; z-index:22;
   pointer-events:none; user-select:none; overflow:visible; -webkit-app-region:no-drag;
@@ -301,6 +318,14 @@ html[data-codex-prism-motion="ultra"] .cp-smooth-caret {
   & .cp-rig-mini-crab-canvas { position:absolute; inset:auto auto 0 0; width:40px; height:32px; image-rendering:pixelated; transition:transform .1s linear; }
   & :is(.cp-rig-mascot-actor,.cp-rig-mini-crab-canvas)[data-direct="1"] { transition:none!important; }
   & .cp-flake { position:absolute; bottom:8px; height:3px; width:3px; background:#dbf6ff; box-shadow:0 0 5px #8acdfa; }
+}
+html:is([data-codex-prism-motion="smooth"],[data-codex-prism-motion="ultra"]) .cp-dual-stage {
+  transition:opacity 120ms ease;
+}
+.cp-dual-stage[data-cp-ghost] {
+  opacity:.4;
+  /* Main pets hit-test their pseudo-element, minis use an inline canvas style. */
+  &, & *, & *::before { pointer-events:none!important; }
 }
 .cp-dual-stage[data-size="sm"] { scale:1 .8; transform-origin:bottom; }
 .cp-dual-stage[data-cp-placing] :is(.cp-rig-mascot-actor,.cp-rig-mini-crab-canvas) { transition:none!important; }
@@ -439,7 +464,9 @@ html[data-codex-prism-reduce-codex-motion="1"] {
   & #root :is([data-app-shell-fade],[data-user-message-bubble],.bg-user-message) {backdrop-filter:none!important;}
 }
 
-#codex-prism-mascot-host:is([data-cp-resting],[data-cp-scroll-hold]) * { animation-play-state:paused!important; }
+#codex-prism-mascot-host:is([data-cp-resting],[data-cp-scroll-hold="sidebar"]):not([data-cp-scroll-hold="chat"]) * {
+  animation-play-state:paused!important;
+}
 
 /* Dot may keep an embedded thread mounted inside its main thread. Clear
    only its structural surfaces. Messages, code, sheets and drop targets keep
@@ -658,4 +685,17 @@ html[data-codex-os="linux"][data-codex-prism-enabled="1"] {
       mask-image:linear-gradient(#000 28%,#000e 44%,#0005 72%,#0001 90%,transparent);
     }
   }
+}
+
+/* The classic viewer has a scrollable image below its accessible title.
+   Gallery overlays can render their own canvas or controls instead. */
+body:has(:is([data-image-preview-toolbar],[data-image-preview-navigation],
+  [data-testid="image-preview-dismiss-area"],
+  :is([role="dialog"],dialog[open]) [data-image-viewer-canvas],
+  :is([role="dialog"],dialog[open])[aria-label] .overflow-auto > h2.sr-only + img.object-contain
+):not(
+  [hidden],[aria-hidden="true"],[data-state="closed"],[data-app-shell-active-page="false"],
+  :is([hidden],[aria-hidden="true"],[data-state="closed"],[data-app-shell-active-page="false"]) *
+)) #codex-prism-dock-host {
+  --cp-preview-trigger-display:none;
 }

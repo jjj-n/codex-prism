@@ -30,6 +30,8 @@
   "cacheHitRate": true,
   "cacheScope": "session",
   "outputTps": true,
+  "usageMode": "standard",
+  "localMetrics": false,
   "immersiveTitle": true,
   "titleStyle": "veil",
   "deepSleep": true,

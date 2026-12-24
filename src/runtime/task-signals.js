@@ -48,8 +48,11 @@ function readTaskDetails(turn,owner,busy) {
   }
   return {activity,files,test};
 }
+// The primary transcript and a Side Chat tab share an active page and sidebar.
+const sideChatPane='[data-app-shell-pane-content-viewport]';
+const chatColumn=sideChatPane+',[data-app-shell-main-pane][data-app-shell-workspace-layout="split"]';
 function taskPage(box,pane){
-  return box?.closest('[data-app-shell-active-page="true"]') || pane;
+  return box?.closest(chatColumn+',[data-app-shell-active-page="true"]') || pane;
 }
 const taskRow='[data-app-action-sidebar-thread-selected="true"][data-app-action-sidebar-thread-id]';
 const taskKeyNode='[data-content-search-turn-key],[data-turn-transcript][data-turn-id]';
@@ -61,6 +64,7 @@ function taskThread(host,id){
   return id.startsWith(prefix)?id:prefix+id;
 }
 function selectedTaskRow(box){
+  if(box.closest(sideChatPane))return null;
   return (box.closest('[data-app-shell-frame]')||doc).querySelector(taskRow);
 }
 const rowThread=row=>taskThread(row?.dataset.appActionSidebarThreadHostId,row?.dataset.appActionSidebarThreadId);

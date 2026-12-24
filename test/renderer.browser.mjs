@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.2. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
@@ -39,6 +40,8 @@ const html = `<!doctype html><html data-theme="dark" lang="zh-CN"><style>
   [data-app-shell-frame]{display:flex;height:100vh;padding-top:36px}
   header{position:absolute;inset:0 0 auto;height:36px}
   [data-app-shell-surface-backing]{position:absolute;inset:36px 0 0 268px;background:#0e0e11}
+  /* 26.1218 paints the chat background on a second surface. */
+  [data-app-shell-surface-backing]::before{content:"";position:absolute;inset:0;background:#0e0e11;border-radius:inherit}
   aside{width:268px} main{flex:1;position:relative;isolation:isolate}
   [data-app-shell-fade]{position:absolute;inset:46px 0 auto;height:40px;background:linear-gradient(#0e0e11,transparent)}
   .host-footer{position:absolute;inset:auto 0 0;pointer-events:none}
@@ -428,6 +431,7 @@ test('wallpaper shows through the backing and the conversation, then restores th
   assert.doesNotMatch(fade,/\brgb\(/);
   await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),normalizeConfig({mascot:{enabled:false}}));
   assert.equal((await paint())[0],'rgb(14, 14, 17)');
+  assert.equal(await page.locator('[data-app-shell-surface-backing]').evaluate(el=>getComputedStyle(el,'::before').backgroundColor),'rgb(14, 14, 17)');
   assert.equal(await page.locator('#codex-prism-wallpaper-layer').count(),0);
   const plain=await sample();
   painted.forEach((sample,i)=>{
@@ -875,8 +879,24 @@ async function usageFixture(t,settings={}) {
       window.dispatchEvent(new MessageEvent('message',{source:source?window:null,origin,data}));
     };
   });
-  await page.waitForSelector('.cp-usage[data-cp-stats="inline"]',{timeout:2500});
+  await page.waitForSelector('.cp-usage:is([data-cp-stats="inline"],[hidden])',{state:'attached',timeout:2500});
   return page;
+}
+
+// Geometry and hit tests need a populated capsule. With no reports a
+// new chat intentionally has no metric placeholders to measure.
+async function populateUsage(page){
+  await page.evaluate(()=>{
+    const start=Date.now()-5000;
+    const emit=(method,params)=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method,hostId:'local',params:{threadId:'one',turnId:'a',...params}}}));
+    const item={type:'agentMessage',phase:'final_answer',id:'first'};
+    emit('turn/started',{turn:{id:'a',startedAtMs:start}});
+    emit('item/started',{item,startedAtMs:start+1800});
+    emit('item/completed',{item,completedAtMs:start+3800,contentTokenCount:110});
+    report({contextWindow:8000,lastTotal:5000});
+  });
+  await page.waitForSelector('.cp-usage-speed b:text-is("55.0")',{timeout:2500});
 }
 test('retained usage follows turn identity after wake, even without the sidebar',async t=>{
   const page=await usageFixture(t);
@@ -911,8 +931,8 @@ test('retained usage follows turn identity after wake, even without the sidebar'
     document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two';
   },b);
   await settled();assert.deepEqual(await values(),empty);
-  await page.locator('.cp-usage-cache').hover();
-  assert.deepEqual(await page.locator('.cp-cache-line strong').allTextContents(),['—','—']);
+  assert.equal(await page.locator('.cp-usage').isVisible(),false);
+  assert.equal(await page.locator('#codex-prism-cache-details').count(),0);
   await page.evaluate(key=>{
     document.querySelector('aside div').remove();
     document.querySelector('article').dataset.contentSearchTurnKey=key;
@@ -966,7 +986,8 @@ test('replacing the selected sidebar row invalidates a row-only sample immediate
     next.dataset.appActionSidebarThreadId='local:two';
     row.replaceWith(next);
   });
-  await page.waitForSelector('.cp-usage-cache b:text-is("—")');
+  await page.waitForSelector('.cp-usage-cache b:text-is("—")',{state:'attached'});
+  assert.equal(await page.locator('.cp-usage-cache').isVisible(),false);
 });
 
 test('usage reads the active turn once across context, cache, speed and hover details',async t=>{
@@ -1087,7 +1108,7 @@ test('Cache scope compares exact request and session inputs, refreshes on hover 
   await page.keyboard.press('Alt+Shift+p');
   await page.setViewportSize({width:690,height:610});
   await page.waitForSelector('.cp-usage[data-cp-stats="row"]');
-  await cache.focus();
+  await page.locator('.cp-usage').press('Enter');
   await panel.waitFor({state:'visible'});
   const rect=await panel.boundingBox();
   assert.ok(rect.x>=0 && rect.x+rect.width<=690 && rect.y>=0 && rect.y+rect.height<=610);
@@ -1109,20 +1130,21 @@ test('Cache scope never substitutes a request for an unavailable session and dis
   page.setDefaultTimeout(3000);
   await page.evaluate(()=>report({sessionInput:null,sessionCached:null}));
   const cache=page.locator('.cp-usage-cache');
-  await cache.hover();
+  await page.locator('.cp-usage').hover();
   const panel=page.locator('#codex-prism-cache-details');
   await panel.waitFor({state:'visible'});
   assert.equal(await cache.locator('b').innerText(),'—');
   assert.deepEqual(await panel.locator('.cp-cache-line strong').allTextContents(),['—','76%']);
   await page.mouse.move(1,1);
   await panel.waitFor({state:'detached'});
-  await cache.hover();
+  await page.locator('.cp-usage').hover();
   await panel.waitFor({state:'visible'});
   await page.evaluate(()=>window.__codexPrismDispose());
   assert.equal(await panel.count(),0);
 });
 test('Usage capsule leaves the ring and actions interactive, wraps below narrow controls and honors all switches',async t=>{
   const page=await usageFixture(t);
+  await populateUsage(page);
   const assertClear=async()=>{
     const items=await page.evaluate(()=>{
       const bar=document.querySelector('.cp-usage').getBoundingClientRect();
@@ -1203,8 +1225,11 @@ test('Usage capsule independently hides the native ring, derives context from to
   await page.mouse.move(1,1);
   await page.evaluate(()=>hovers.length=0);
   await page.locator('.cp-usage-context').hover();
+  await page.locator('#codex-prism-cache-details .cp-metric-context').waitFor({state:'visible'});
+  assert.match(await page.locator('.cp-metric-context').innerText(),/63%/);
   await page.mouse.move(1,1);
-  assert.deepEqual(await page.evaluate(()=>hovers),['pointerover','pointermove','pointerout','pointerleave']);
+  // The unified panel must not summon a second native popover underneath.
+  assert.deepEqual(await page.evaluate(()=>hovers),[]);
 
   // The context chip is a single flat pill (no fill block cutting through its label) with breathing room from TPS.
   const style=await page.evaluate(()=>({
@@ -1221,7 +1246,9 @@ test('Usage capsule independently hides the native ring, derives context from to
     Object.defineProperty(performance,'now',{configurable:true,value:()=>window.__tick});
     report({key:'99999999-9999-9999-9999-999999999999',total:100,input:400,cached:300,sessionInput:1000,sessionCached:760,contextWindow:1000,lastTotal:400});
   });
-  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='63%');
+  // Verified raw usage takes priority over the native label, even if the DOM is behind.
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='40%');
+  assert.equal(await page.locator('#ring').getAttribute('aria-label'),'上下文用量：63%');
   await page.evaluate(()=>document.querySelector('#ring').remove());
   await page.waitForFunction(()=>document.querySelector('.cp-usage-context b')?.textContent==='40%');
   assert.deepEqual(await values(),['76%','—','40%']);
@@ -1650,7 +1677,7 @@ test('home ripples honor focus, visibility, reduced motion, static mode and clea
   await moving();
   await page.evaluate(()=>document.querySelector('[data-composer-placement]').dataset.composerPlacement='thread');
   await page.waitForSelector('.cp-atmosphere[data-home="0"]',{state:'attached'});
-  await page.waitForTimeout(160);await quiet();
+  await moving(); // All includes an existing thread, even after leaving the home screen.
   await page.evaluate(()=>document.querySelector('[data-composer-placement]').dataset.composerPlacement='home');
   await moving();
   await page.evaluate(()=>window.__codexPrismDispose());
@@ -2415,6 +2442,71 @@ test('the island, a single perimeter sweep and workbench use live evidence and s
   await page.waitForSelector('#codex-prism-task-island',{state:'detached',timeout:3600});
   assert.equal(await page.locator('.cp-task-flow').count(),0);
 });
+test('Pets stand above the active composer rail as steering messages wrap and collapse',async t=>{
+  const page=await fixture(t,{motionLevel:'off',mascot:{enabled:true,group:'pair',size:'sm'}});
+  page.setDefaultTimeout(3000);
+  const stage=page.locator('#codex-prism-mascot-host');
+  await stage.waitFor();
+  await page.evaluate(()=>{
+    const host=document.querySelector('#codex-prism-mascot-host');
+    window.originalStage=host;
+    const anchor=host.parentElement;
+    const root=anchor.parentElement;
+    root.dataset.codexComposerRoot='';
+    root.style.zoom='1.25';
+    anchor.insertAdjacentHTML('beforebegin','<div data-composer-rail data-composer-rail-placement="above" style="margin-bottom:-6px"><div data-composer-rail-item style="height:42px">Steer</div></div>');
+  });
+  const rail=page.locator('[data-composer-rail]');
+  const clear=()=>page.waitForFunction(()=>{
+    const pets=document.getElementById('codex-prism-mascot-host').getBoundingClientRect();
+    const area=document.querySelector('[data-composer-rail]').getBoundingClientRect();
+    return area.top-pets.bottom>=2 && area.top-pets.bottom<12;
+  });
+  await clear();
+  assert.equal(await stage.locator('[data-mascot-id]').count(),2);
+  await rail.locator('[data-composer-rail-item]').evaluate(n=>n.style.height='112px');
+  await clear();
+  await rail.locator('[data-composer-rail-item]').evaluate(n=>n.style.height='32px');
+  await clear();
+  const home=()=>page.waitForFunction(()=>getComputedStyle(originalStage).top==='-75px');
+  await rail.evaluate(n=>{
+    n.dataset.composerRailPlacement='below';
+    n.parentElement.append(n);
+  });
+  await home();
+  await rail.evaluate(n=>{
+    n.dataset.composerRailPlacement='above';
+    n.parentElement.prepend(n);
+  });
+  await clear();
+  await rail.evaluate(n=>n.remove());
+  await home();
+  assert.ok(await stage.evaluate(n=>n===originalStage));
+});
+
+test('Pets clear a steering bubble at the foot of the live turn and return once it moves away',async t=>{
+  const page=await fixture(t,workSettings);
+  page.setDefaultTimeout(3000);
+  await runningTab(page,'local',turnA,'Working');
+  await untilTask(page,'working');
+  await page.evaluate(()=>{
+    const turn=document.querySelector('[data-turn-transcript]');
+    const surface=document.querySelector('[data-composer-surface-variant]').getBoundingClientRect();
+    turn.style.cssText='position:fixed;right:'+(innerWidth-surface.right)+'px;bottom:'+(innerHeight-surface.top+7)+'px;width:300px';
+    turn.insertAdjacentHTML('beforeend','<div data-user-message-bubble style="height:48px">Steer</div>');
+  });
+  const check=()=>page.waitForFunction(()=>{
+    const stage=document.getElementById('codex-prism-mascot-host').getBoundingClientRect();
+    const bubble=document.querySelector('[data-user-message-bubble]').getBoundingClientRect();
+    return bubble.top-stage.bottom>=2 && bubble.top-stage.bottom<12;
+  });
+  await check();
+  await page.locator('[data-user-message-bubble]').evaluate(n=>n.style.height='128px');
+  await check();
+  await page.locator('article').evaluate(n=>n.insertAdjacentHTML('beforeend','<div style="height:110px">Reply</div>'));
+  await page.waitForFunction(()=>getComputedStyle(document.getElementById('codex-prism-mascot-host')).top==='-75px');
+});
+
 test('draft controls keep the current task running until its final response',async t=>{
   const page=await fixture(t,workSettings);
   const island=page.locator('#codex-prism-task-island');
@@ -4593,6 +4685,44 @@ test('Wallpaper Engine softens repeated textured flashes but allows lasting brig
   assert.ok(result.burst<36&&result.next<70&&result.recover<20&&result.day>230,JSON.stringify(result));
   assert.notEqual(result.base,'rgba(0, 0, 0, 0)');
 });
+test('Usage follows the permissions button, wraps on narrow layouts and falls back when it disappears',async t=>{
+  const page=await usageFixture(t);
+  await populateUsage(page);
+  page.setDefaultTimeout(3500);
+  await page.locator('[data-composer-leading-controls]').evaluate(group=>{
+    group.style.display='flex';
+    group.querySelector('button').style.width='28px';
+    group.insertAdjacentHTML('beforeend','<button data-composer-navigation-target="permissions" style="width:76px">完全访问</button>');
+  });
+  const permissions=page.locator('[data-composer-navigation-target="permissions"]');
+  const aligned=async()=>{
+    await page.waitForFunction(()=>{
+      const bar=document.querySelector('.cp-usage[data-cp-after-permissions]');
+      if(!bar)return false;
+      const r=bar.getBoundingClientRect(),p=document.querySelector('[data-composer-navigation-target="permissions"]').getBoundingClientRect();
+      return Math.abs(r.left-p.right-7*bar.currentCSSZoom)<1.5 && Math.abs(r.top+r.bottom-p.top-p.bottom)<3 &&
+        r.right<document.querySelector('#ring').getBoundingClientRect().left;
+    });
+    await permissions.click({trial:true});
+    await page.locator('[data-selected-reasoning-effort]').click({trial:true});
+  };
+  await aligned();
+  await permissions.evaluate(el=>{el.style.width='115px'});
+  await aligned();
+  await page.locator('[data-composer-surface-variant]').evaluate(box=>{
+    box.parentElement.style.zoom='1.25';
+    window.report();
+  });
+  await aligned();
+  await page.setViewportSize({width:690,height:610});
+  await page.waitForSelector('.cp-usage[data-cp-stats="row"]:not([data-cp-after-permissions])');
+  await permissions.click({trial:true});
+  await page.locator('#send').click({trial:true});
+  await page.setViewportSize({width:1350,height:780});
+  await aligned();
+  await permissions.evaluate(el=>el.remove());
+  await page.waitForSelector('.cp-usage[data-cp-stats="inline"]:not([data-cp-after-permissions])');
+});
 test('Usage avoids a resized model picker even if the ring and composer keep their size',async t=>{
   const page=await usageFixture(t);
   const model=page.locator('[data-selected-reasoning-effort]');
@@ -4631,12 +4761,13 @@ for(const hideNativeRing of [false,true])test('Usage stays aligned under compose
 });
 test('Cache details stay clear of a zoomed toolbar in narrow and wide layouts',async t=>{
   const page=await usageFixture(t);
+  await populateUsage(page);
   page.setDefaultTimeout(3000);
   for(const [width,mode] of [[1350,'inline'],[690,'row']]){
     await page.setViewportSize({width,height:720});
     await page.evaluate(()=>{document.body.style.zoom='1.1';window.report()});
     await page.waitForSelector('.cp-usage[data-cp-stats='+mode+']');
-    await page.locator('.cp-usage-cache').focus();
+    await page.locator('.cp-usage').press('Enter');
     await page.waitForSelector('#codex-prism-cache-details');
     const state=await page.evaluate(()=>{
       const rect=s=>document.querySelector(s).getBoundingClientRect();
@@ -4645,7 +4776,7 @@ test('Cache details stay clear of a zoomed toolbar in narrow and wide layouts',a
     });
     assert.ok(state.left>=0&&state.right<=width&&state.top>=0&&state.bottom<=state.limit,JSON.stringify(state));
     await page.keyboard.press('Escape');
-    await page.locator('.cp-usage-cache').blur();
+    await page.locator('.cp-usage').blur();
   }
 });
 test('Smooth caret stays aligned after editor zoom and font changes',async t=>{
@@ -4704,4 +4835,1292 @@ test('Application menu pairs native background and text when Prism overrides the
       assert.deepEqual(colors,mode==='dark'?['rgb(241, 242, 245)','rgb(24, 25, 30)']:['rgb(25, 34, 55)','rgb(255, 255, 255)']);
     }
   }
+});
+
+test('Image preview close control receives clicks over the Prism trigger',async t=>{
+  const page=await fixture(t);
+  const host=page.locator('#codex-prism-dock-host'),trigger=host.locator('.trigger');
+  const {x,y,width,height}=await trigger.boundingBox();
+  const point={x:x+width/2,y:y+height/2};
+  for(const kind of ['classic','canvas','toolbar','navigation','dismiss']){
+    await page.evaluate(({kind,x,y,width,height})=>{
+      const dialog=document.createElement('div');
+      dialog.id='image-viewer';
+      dialog.setAttribute('role','dialog');
+      dialog.setAttribute('aria-label','Preview');
+      if(kind==='classic'){
+        dialog.innerHTML='<div class="contents"><div class="overflow-auto"><h2 class="sr-only">Preview</h2><img class="object-contain" alt=""></div></div>';
+      }else if(kind==='dismiss'){
+        dialog.innerHTML='<div data-testid="image-preview-dismiss-area"></div>';
+      }else if(kind==='canvas'){
+        dialog.innerHTML='<div data-image-viewer-canvas></div>';
+      }else{
+        dialog.innerHTML='<div data-image-preview-'+kind+'></div>';
+      }
+      const close=document.createElement('button');
+      Object.assign(close.style,{position:'fixed',left:x+'px',top:y+'px',width:width+'px',height:height+'px',zIndex:'9999'});
+      close.id='preview-close';
+      close.onclick=()=>{dialog.hidden=true;};
+      dialog.append(close);
+      document.body.append(dialog);
+    },{kind,x,y,width,height});
+    const hit=()=>page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.id,point);
+    assert.equal(await hit(),'preview-close',kind);
+    await page.mouse.click(point.x,point.y);
+    assert.equal(await page.locator('#image-viewer').isHidden(),true,kind);
+    assert.equal(await hit(),'codex-prism-dock-host',kind);
+    await page.locator('#image-viewer').evaluate(el=>el.remove());
+    assert.equal(await hit(),'codex-prism-dock-host',kind);
+  }
+});
+
+test('Image preview detection ignores thumbnails, unrelated dialogs and inactive viewers',async t=>{
+  const page=await fixture(t);
+  const trigger=page.locator('#codex-prism-dock-host .trigger');
+  for(const markup of [
+    '<div data-image-preview-tile><img class="object-contain"></div>',
+    '<div role="dialog" aria-label="Profile"><img class="object-contain"></div>',
+    '<div data-app-shell-active-page="false"><div data-image-preview-navigation></div></div>',
+    '<div aria-hidden="true"><div data-image-preview-toolbar></div></div>',
+    '<div data-state="closed"><div data-image-preview-navigation></div></div>',
+    '<div hidden><div data-image-preview-toolbar></div></div>'
+  ]){
+    await page.evaluate(html=>document.body.insertAdjacentHTML('beforeend',html),markup);
+    assert.equal(await trigger.isVisible(),true,markup);
+    await page.evaluate(()=>document.body.lastElementChild.remove());
+  }
+});
+
+test('Usage card merges matching counters, keeps different requests and uses raw context before rounded labels',async t=>{
+  const page=await usageFixture(t,{usageMode:'full',localMetrics:true,hideNativeRing:true});
+  page.setDefaultTimeout(3500);
+  await page.evaluate(()=>{
+    const thread='11111111-1111-4111-8111-111111111111';
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:'+thread;
+    document.querySelector('#ring').setAttribute('aria-label','上下文用量：36%');
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey='22222222-2222-4222-8222-222222222222';
+    window.__codexPrismHostCall=raw=>{
+      const msg=JSON.parse(raw);
+      if(msg.type!=='metricsSnapshot')return;
+      const last={input:89987,output:3677,total:93664,reasoning:907,cached:80768};
+      window.refreshUsage=(changes={},current=last)=>window.__codexPrismMetrics(msg.serial,{
+        complete:true,capacity:258400,duration:79406,ttft:15327,messageMs:53021,messageTokens:2765,tools:0,
+        last:current,round:{...last,...changes},session:{input:1576917,cached:1497099,output:17432,total:1594349,reasoning:2363}
+      });
+      window.refreshUsage();
+    };
+    document.querySelector('main').append(node);
+  });
+  await page.waitForSelector('.cp-usage-context b:text-is("93.7k/258.4k")');
+  await page.locator('.cp-usage').press('Enter');
+  const panel=page.locator('#codex-prism-cache-details');
+  const capacity=panel.locator('.cp-capacity');
+  assert.equal(await capacity.textContent(),'93,664 / 258,400  ·  剩余 164,736');
+  assert.match(await panel.innerText(),/36\.2%/);
+  // The cache denominator also shows 89,987. Only the input/output rows are deduplicated.
+  assert.equal((await panel.locator('.cp-metric-body').innerText()).match(/89,987/g)?.length,1);
+  assert.doesNotMatch(await panel.innerText(),/最近请求/);
+  const h=await panel.evaluate(p=>[p.offsetHeight,p.clientHeight,p.scrollHeight]);
+  assert.ok(h[0]<350 && h[1]===h[2],JSON.stringify(h));
+  await page.evaluate(()=>refreshUsage({output:3678}));
+  await panel.getByText('最近请求',{exact:true}).waitFor();
+  assert.match(await panel.innerText(),/3,678/);
+  await page.evaluate(()=>refreshUsage({input:89988}));
+  await page.waitForFunction(()=>document.querySelector('.cp-metric-body').textContent.includes('89,988'));
+  assert.match(await panel.innerText(),/最近请求/);
+  await page.evaluate(()=>refreshUsage({},null));
+  await page.waitForFunction(()=>document.querySelector('.cp-capacity').textContent.startsWith('≈ 93,024'));
+  assert.match(await capacity.textContent(),/165,376/);
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>refreshUsage());
+  await page.waitForSelector('.cp-usage-context b:text-is("93.7k/258.4k")');
+  // At the wrapping boundary the old inline separator made the bar switch
+  // layouts every frame, repeatedly resetting hover intent.
+  await page.setViewportSize({width:1140,height:780});
+  await page.locator('.cp-usage').blur();
+  await page.waitForTimeout(200);
+  await page.locator('.cp-usage-speed').hover();
+  await panel.waitFor({state:'visible'});
+  const modes=await page.evaluate(async()=>{
+    const seen=new Set();
+    for(let i=0;i<10;i++){
+      await new Promise(requestAnimationFrame);
+      seen.add(document.querySelector('.cp-usage').dataset.cpStats);
+    }
+    return seen.size;
+  });
+  assert.equal(modes,1);
+});
+
+test('New chat hides the entire capsule until a measurement is available',async t=>{
+  const page=await usageFixture(t,{contextCapsule:false,hideNativeRing:true});
+  page.setDefaultTimeout(3300);
+  const bar=page.locator('.cp-usage'),panel=page.locator('#codex-prism-cache-details');
+  await page.evaluate(()=>{
+    document.querySelector('#ring').setAttribute('aria-label','上下文用量：0%');
+    document.querySelector('[data-composer-leading-controls]').insertAdjacentHTML('beforeend',
+      '<button data-composer-navigation-target="permissions">完全访问</button>');
+  });
+  await bar.waitFor({state:'hidden'});
+  assert.equal(await bar.count(),1);
+  await page.evaluate(()=>{
+    const turn=document.createElement('article');
+    turn.dataset.contentSearchTurnKey='11111111-1111-4111-8111-111111111111';
+    document.querySelector('main').append(turn);
+    document.querySelector('#send').setAttribute('aria-label','停止生成');
+    report({method:'turn/started',key:turn.dataset.contentSearchTurnKey});
+  });
+  const permissions=await page.locator('[data-composer-navigation-target="permissions"]').boundingBox();
+  await page.mouse.move(permissions.x+permissions.width+15,permissions.y+permissions.height/2);
+  await page.waitForTimeout(380);
+  assert.equal(await panel.count(),0);
+  assert.equal(await bar.isVisible(),false);
+  assert.equal(await bar.locator('svg:visible').count(),0);
+  assert.equal(await bar.evaluate(b=>b.tabIndex),-1);
+  await page.evaluate(()=>report({key:document.querySelector('article').dataset.contentSearchTurnKey,cached:0}));
+  await bar.locator('.cp-usage-cache').waitFor();
+  assert.equal(await bar.getAttribute('data-cp-after-permissions'),'1');
+  assert.doesNotMatch(await bar.innerText(),/—|采样中/);
+  assert.match(await bar.innerText(),/0%/);
+  await page.waitForTimeout(360);
+  assert.equal(await panel.count(),0);
+  await page.mouse.move(5,5);
+  await bar.hover();
+  await panel.waitFor();
+  await page.evaluate(()=>{
+    document.querySelector('#send').removeAttribute('aria-label');
+    document.querySelector('article').remove();
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two';
+  });
+  await bar.waitFor({state:'hidden'});
+  await panel.waitFor({state:'detached'});
+});
+
+test('Metrics stay hidden before and after a stop with no reports',async t=>{
+  const page=await usageFixture(t,{outputTps:false,contextCapsule:false,language:'en'});
+  page.setDefaultTimeout(4200);
+  const bar=page.locator('.cp-usage');
+  await page.evaluate(()=>{
+    document.querySelector('#ring').remove();
+    document.querySelector('#send').setAttribute('aria-label','Stop generating');
+  });
+  await page.waitForTimeout(150);
+  assert.equal(await bar.isVisible(),false);
+  assert.doesNotMatch(await bar.textContent(),/Measuring/);
+  await page.evaluate(()=>document.querySelector('#send').removeAttribute('aria-label'));
+  await page.waitForTimeout(150);
+  assert.equal(await bar.isVisible(),false);
+  await page.evaluate(()=>report({id:'other',method:'turn/started'}));
+  await page.waitForTimeout(100);
+  assert.equal(await bar.isVisible(),false);
+});
+
+test('Metrics keep verified readings through a partial local snapshot and replace each field in place',async t=>{
+  const page=await usageFixture(t,{localMetrics:true,hideNativeRing:true,contextCapsule:false});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const id='11111111-1111-4111-8111-111111111111',a='22222222-2222-4222-8222-222222222222';
+    const b='33333333-3333-4333-8333-333333333333';
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:'+id;
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=a;
+    const start=Date.now();
+    const emit=(method,params)=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method,hostId:'local',params:{threadId:id,turnId:b,...params}}}));
+    const last={input:10000,output:1000,total:11000,reasoning:200,cached:9000};
+    const complete={complete:true,capacity:258400,duration:32000,ttft:20148,messageMs:10000,messageTokens:589,
+      tools:0,last,round:last,session:{...last,cached:9500}};
+    window.__codexPrismHostCall=raw=>{
+      const m=JSON.parse(raw);
+      if(m.type!=='metricsSnapshot')return;
+      if(m.turn===a)window.__codexPrismMetrics(m.serial,complete);
+      if(m.turn===b){
+        window.__codexPrismMetrics(m.serial,{tools:0,compactions:0});
+        window.finish=()=>window.__codexPrismMetrics(m.serial,{...complete,ttft:12202,messageTokens:557,session:{...last,cached:9490}});
+      }
+    };
+    window.advance=()=>{
+      emit('turn/started',{turn:{id:b,startedAtMs:start}});
+      node.dataset.contentSearchTurnKey=b;
+    };
+    window.first=()=>emit('item/started',{item:{type:'agentMessage',phase:'final_answer'},startedAtMs:start+26530});
+    document.querySelector('main').append(node);
+  });
+  const bar=page.locator('.cp-usage'),panel=page.locator('#codex-prism-cache-details');
+  const values=()=>bar.locator('b,strong').allTextContents();
+  const width=async()=>Math.round((await bar.boundingBox()).width);
+  await page.waitForSelector('.cp-usage-speed b:text-is("58.9")');
+  const before=await width();
+  const appearance=()=>bar.locator('.cp-usage-cache,.cp-usage-speed,.cp-usage-ttft').evaluateAll(nodes=>
+    nodes.map(node=>[getComputedStyle(node).opacity,getComputedStyle(node).color]));
+  const colors=await appearance();
+  await page.evaluate(()=>advance());
+  await page.waitForFunction(()=>!!window.finish);
+  await page.waitForTimeout(100);
+  assert.deepEqual(await values(),['95%','58.9','20.1s']);
+  assert.deepEqual(await appearance(),colors);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),3);
+  assert.equal(await width(),before);
+  await bar.hover();
+  await panel.waitFor();
+  assert.match(await panel.innerText(),/上次/);
+  assert.doesNotMatch(await panel.innerText(),/淡色|浅色/);
+  assert.ok(await panel.locator('[data-cp-previous]').evaluateAll(nodes=>nodes.every(n=>getComputedStyle(n).opacity==='1')));
+  const hoverColors=await appearance();
+  const initial=await panel.boundingBox();
+  await panel.evaluate(p=>{window.original=p;window.firstRow=p.querySelector('.cp-metric-line')});
+  await page.evaluate(()=>first());
+  await page.waitForSelector('.cp-usage-ttft strong:text-is("26.5s")');
+  assert.equal(await bar.locator('[data-cp-previous]').count(),2);
+  assert.equal(await width(),before);
+  assert.deepEqual(await values(),['95%','58.9','26.5s']);
+  assert.deepEqual(await appearance(),hoverColors);
+  await page.evaluate(()=>finish());
+  await page.waitForSelector('.cp-usage-ttft strong:text-is("12.2s")');
+  assert.deepEqual(await values(),['94.9%','55.7','12.2s']);
+  assert.deepEqual(await appearance(),hoverColors);
+  assert.equal(await width(),before);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),0);
+  assert.doesNotMatch(await panel.innerText(),/上次|上轮/);
+  assert.ok(Math.abs((await panel.boundingBox()).height-initial.height)<2);
+  assert.ok(await panel.evaluate(p=>p===original && p.querySelector('.cp-metric-line')===firstRow));
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two';
+    document.querySelector('article').dataset.contentSearchTurnKey='44444444-4444-4444-8444-444444444444';
+  });
+  await panel.waitFor({state:'detached'});
+  assert.deepEqual(await values(),['—','—','—']);
+});
+
+test('Metrics keep separate previews when two chats start and a retry repeats the previous totals',async t=>{
+  const page=await usageFixture(t,{localMetrics:true,contextCapsule:false,hideNativeRing:true});
+  page.setDefaultTimeout(3500);
+  await page.evaluate(()=>{
+    const uuid=n=>String(n).repeat(8)+'-1111-4111-8111-111111111111';
+    const row=document.querySelector('aside div'),node=document.createElement('article');
+    document.querySelector('main').append(node);
+    window.visit=(thread,turn)=>{
+      row.dataset.appActionSidebarThreadId='local:'+uuid(thread);
+      node.dataset.contentSearchTurnKey=uuid(turn);
+      document.querySelector('#send').setAttribute('aria-label',turn>4?'Stop generating':'Send');
+    };
+    window.emit=(thread,turn,method,extra={})=>window.dispatchEvent(new MessageEvent('message',{
+      origin:location.origin,source:window,data:{type:'mcp-notification',hostId:'local',method,
+        params:{threadId:uuid(thread),turnId:uuid(turn),turn:{startedAtMs:Date.now()-5000},...extra}}}));
+    const last={input:1000,cached:900,output:100,total:1100};
+    window.__codexPrismHostCall=raw=>{
+      const m=JSON.parse(raw);
+      if(m.type!=='metricsSnapshot')return;
+      const complete=m.turn===uuid(3)||m.turn===uuid(4);
+      if(window.hold && complete){window.requested=m.turn;return;}
+      window.__codexPrismMetrics(m.serial,complete?{complete,ttft:m.thread===uuid(1)?12700:8100,
+        messageTokens:m.thread===uuid(1)?499:285,messageMs:10000,session:last,last,round:last}:{tools:0});
+      window.loaded=m.turn;
+    };
+    window.retry=()=>emit(1,5,'thread/tokenUsage/updated',{tokenUsage:{
+      total:{inputTokens:1000,cachedInputTokens:900,outputTokens:100,totalTokens:1100},
+      last:{inputTokens:1000,cachedInputTokens:900,outputTokens:100,totalTokens:1100}}});
+    visit(1,3);
+  });
+  const bar=page.locator('.cp-usage'),values=()=>bar.locator('b,strong').allTextContents();
+  await bar.locator('.cp-usage-speed b:text-is("49.9")').waitFor();
+  await page.evaluate(()=>visit(2,4));
+  await bar.locator('.cp-usage-speed b:text-is("28.5")').waitFor();
+  // A fresh request after switching back must not blank a verified snapshot.
+  await page.evaluate(()=>{window.hold=true;visit(1,3);});
+  await page.waitForFunction(()=>window.requested?.startsWith('3'));
+  assert.deepEqual(await values(),['90%','49.9','12.7s']);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),0);
+  await page.evaluate(()=>{emit(1,5,'turn/started');emit(2,6,'turn/started');visit(2,6);});
+  await bar.locator('.cp-usage-speed[data-cp-previous]').waitFor();
+  assert.deepEqual(await values(),['90%','28.5','8.1s']);
+  await page.evaluate(()=>visit(1,5));
+  await page.waitForFunction(()=>loaded.startsWith('5'));
+  await bar.locator('.cp-usage-speed[data-cp-previous] b:text-is("49.9")').waitFor();
+  await page.evaluate(()=>retry());
+  await page.waitForTimeout(160);
+  assert.deepEqual(await values(),['90%','49.9','12.7s']);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),3);
+  await page.evaluate(()=>visit(2,6));
+  await page.waitForFunction(()=>loaded.startsWith('6'));
+  await bar.locator('.cp-usage-speed[data-cp-previous] b:text-is("28.5")').waitFor();
+  assert.deepEqual(await values(),['90%','28.5','8.1s']);
+  // An unmeasured turn must not clear the last known readings.
+  await page.evaluate(()=>{emit(2,7,'turn/started');visit(2,7);});
+  await page.waitForFunction(()=>loaded.startsWith('7'));
+  assert.deepEqual(await values(),['90%','28.5','8.1s']);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),3);
+});
+
+test('Metrics recover a missed start from local history and never leave a bare ring while waiting',async t=>{
+  const page=await usageFixture(t,{localMetrics:true,contextCapsule:false,hideNativeRing:true});
+  page.setDefaultTimeout(3500);
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:11111111-1111-4111-8111-111111111111';
+    document.querySelector('#send').setAttribute('aria-label','Stop generating');
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey='22222222-2222-4222-8222-222222222222';
+    document.querySelector('main').append(node);
+    window.__codexPrismHostCall=raw=>{
+      const m=JSON.parse(raw);
+      if(m.type!=='metricsSnapshot')return;
+      const last={input:1000,cached:900,output:100,total:1100};
+      const previous={complete:true,capacity:8000,ttft:12700,messageMs:10000,messageTokens:499,session:last,last,round:last};
+      window.accept=data=>window.__codexPrismMetrics(m.serial,data);
+      window.recover=()=>accept({previous,tools:0});
+      window.finish=()=>accept({...previous,ttft:320748,messageTokens:398,session:{...last,cached:950}});
+    };
+  });
+  const bar=page.locator('.cp-usage'),panel=page.locator('#codex-prism-cache-details');
+  await page.waitForFunction(()=>!!window.recover);
+  assert.equal(await bar.isVisible(),false);
+  assert.equal(await bar.evaluate(b=>b.tabIndex),-1);
+  await page.evaluate(()=>recover());
+  await bar.locator('.cp-usage-speed[data-cp-previous] b:text-is("49.9")').waitFor();
+  assert.deepEqual(await bar.locator('b,strong').allTextContents(),['90%','49.9','12.7s']);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),3);
+  await bar.press('Enter');
+  await panel.waitFor();
+  assert.match(await panel.innerText(),/上次用量/);
+  await page.evaluate(()=>finish());
+  await bar.locator('.cp-usage-speed b:text-is("39.8")').waitFor();
+  assert.deepEqual(await bar.locator('b,strong').allTextContents(),['95%','39.8','320.7s']);
+  assert.equal(await bar.locator('[data-cp-previous]').count(),0);
+  assert.doesNotMatch(await panel.innerText(),/上次|上轮/);
+});
+
+test('Metrics use adjacent visible turns to recover a missed start without local enhancement',async t=>{
+  const page=await usageFixture(t,{localMetrics:false,contextCapsule:false});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey='aaaaaaaa-1111-4111-8111-111111111111';
+    document.querySelector('main').append(node);
+    report({key:node.dataset.contentSearchTurnKey});
+  });
+  const bar=page.locator('.cp-usage');
+  await bar.locator('.cp-usage-cache b:text-is("76%")').waitFor();
+  await page.evaluate(()=>{
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey='bbbbbbbb-1111-4111-8111-111111111111';
+    document.querySelector('main').append(node);
+    document.querySelector('#send').setAttribute('aria-label','Stop generating');
+  });
+  await bar.locator('.cp-usage-cache[data-cp-previous] b:text-is("76%")').waitFor();
+  await page.evaluate(()=>document.querySelector('aside div').dataset.appActionSidebarThreadId='local:two');
+  await bar.waitFor({state:'hidden'});
+  assert.doesNotMatch(await bar.textContent(),/76%|采样中/);
+});
+
+test('Metrics complete a partial window preview from the preceding local turn',async t=>{
+  const page=await usageFixture(t,{localMetrics:true,contextCapsule:false});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const id='11111111-1111-4111-8111-111111111111',key='22222222-2222-4222-8222-222222222222';
+    const next='33333333-3333-4333-8333-333333333333';
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:'+id;
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    window.__codexPrismHostCall=raw=>{
+      const m=JSON.parse(raw);
+      if(m.type!=='metricsSnapshot'||m.turn!==next)return;
+      const last={input:1000,cached:760,output:100,total:1100};
+      window.__codexPrismMetrics(m.serial,{tools:0,previous:{complete:true,ttft:12700,
+        messageTokens:499,messageMs:10000,session:last,last,round:last}});
+    };
+    report({id,key});
+    window.advance=()=>{
+      report({id,key:next,method:'turn/started'});
+      node.dataset.contentSearchTurnKey=next;
+      document.querySelector('#send').setAttribute('aria-label','Stop generating');
+    };
+  });
+  const bar=page.locator('.cp-usage');
+  await bar.locator('.cp-usage-cache b:text-is("76%")').waitFor();
+  await page.evaluate(()=>advance());
+  await bar.locator('.cp-usage-ttft[data-cp-previous] strong:text-is("12.7s")').waitFor();
+  assert.deepEqual(await bar.locator('b,strong').allTextContents(),['76%','49.9','12.7s']);
+});
+
+test('Metrics ignore layout under a stationary pointer and focus restoration but accept intentional hover and Tab',async t=>{
+  const page=await usageFixture(t,{contextCapsule:false,motionLevel:'ultra'});
+  await populateUsage(page);
+  page.setDefaultTimeout(3000);
+  const bar=page.locator('.cp-usage'),panel=page.locator('#codex-prism-cache-details');
+  const r=await bar.boundingBox();
+  await page.mouse.move(r.x-14,r.y+9);
+  await page.evaluate(()=>{document.querySelector('[data-selected-reasoning-effort]').style.width='145px'});
+  await page.waitForFunction(()=>document.querySelector('.cp-usage').matches(':hover'));
+  await page.waitForTimeout(430);
+  assert.equal(await panel.count(),0);
+  await page.mouse.move(r.x-10,r.y+9);
+  await panel.waitFor();
+  await page.mouse.move(1,1);
+  await panel.waitFor({state:'detached'});
+  await page.locator('.cp-usage').focus();
+  await page.waitForTimeout(300);
+  assert.equal(await panel.count(),0);
+  await page.locator('#send').focus();
+  await page.keyboard.press('Tab');
+  await panel.waitFor();
+  await page.keyboard.press('Escape');
+  await panel.waitFor({state:'detached'});
+});
+
+test('Metrics keep the same footprint while window reports arrive without local enhancement',async t=>{
+  const page=await usageFixture(t,{contextCapsule:false});
+  await populateUsage(page);
+  page.setDefaultTimeout(3000);
+  const bar=page.locator('.cp-usage');
+  const before=await bar.boundingBox();
+  await page.evaluate(()=>{
+    const emit=(method,params)=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method,hostId:'local',params:{threadId:'one',turnId:'a',...params}}}));
+    const start=Date.now()-3000;
+    emit('turn/started',{turn:{id:'a',startedAtMs:start}});
+    emit('item/started',{item:{type:'agentMessage'},startedAtMs:start+925});
+    report({cached:949,total:240});
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("94.9%")');
+  assert.equal((await bar.boundingBox()).width,before.width);
+});
+
+test('Metrics retain window readings only for a verified next turn and accept zero cache hits',async t=>{
+  const page=await usageFixture(t,{localMetrics:false,contextCapsule:false});
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const a='aaaaaaaa-1111-4111-8111-111111111111',b='bbbbbbbb-2222-4222-8222-222222222222';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=a;
+    document.querySelector('main').append(node);
+    const send=(method,key,params)=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method,hostId:'local',params:{threadId:'one',turnId:key,...params}}}));
+    const time=performance.timeOrigin+performance.now();
+    send('turn/started',a,{turn:{id:a,startedAtMs:time-20000}});
+    send('item/started',a,{item:{type:'agentMessage',id:'first',phase:'final_answer'},startedAtMs:time-17000});
+    send('item/completed',a,{item:{type:'agentMessage',id:'first',phase:'final_answer'},completedAtMs:time-7000,contentTokenCount:550});
+    report({key:a});
+    window.beginNext=()=>{
+      send('turn/started',b,{turn:{id:b,startedAtMs:time}});
+      node.dataset.contentSearchTurnKey=b;
+    };
+    window.refreshCache=()=>report({key:b,cached:0});
+  });
+  await page.waitForSelector('.cp-usage-speed b:text-is("55.0")');
+  await page.evaluate(()=>beginNext());
+  await page.waitForSelector('.cp-usage-speed[data-cp-previous]');
+  const values=()=>page.locator('.cp-usage b,.cp-usage strong').allTextContents();
+  assert.deepEqual(await values(),['76%','55.0','3.0s']);
+  await page.evaluate(()=>refreshCache());
+  await page.waitForSelector('.cp-usage-cache:not([data-cp-previous]) b:text-is("0%")');
+  assert.equal(await page.locator('.cp-usage-ttft[data-cp-previous]').count(),1);
+  await page.evaluate(()=>{
+    const key='dddddddd-4444-4444-8444-444444444444';
+    report({key,method:'turn/started'});
+    document.querySelector('article').dataset.contentSearchTurnKey=key;
+  });
+  await page.waitForSelector('.cp-usage-cache[data-cp-previous] b:text-is("0%")');
+  assert.deepEqual(await values(),['0%','55.0','3.0s']);
+  await page.evaluate(()=>document.querySelector('article').dataset.contentSearchTurnKey='cccccccc-3333-4333-8333-333333333333');
+  await page.waitForSelector('.cp-usage-cache b:text-is("—")',{state:'attached'});
+  assert.equal(await page.locator('.cp-usage-cache').isVisible(),false);
+  assert.deepEqual(await values(),['—','—','—']);
+});
+
+test('Metrics capsule delays hover, preserves the pointer bridge, and follows Prism appearance live',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3500);
+  const panel=page.locator('#codex-prism-cache-details');
+  await populateUsage(page);
+  await page.locator('.cp-usage-speed').hover();
+  await page.waitForTimeout(90);
+  assert.equal(await panel.count(),0);
+  await page.mouse.move(10,10);
+  await page.waitForTimeout(300);
+  assert.equal(await panel.count(),0);
+  await page.locator('.cp-usage-ttft').hover();
+  await panel.waitFor({state:'visible'});
+  await panel.hover();
+  await page.waitForTimeout(190);
+  assert.equal(await panel.isVisible(),true);
+  assert.match(await panel.innerText(),/8,000/);
+  const colors=new Set(),fills=new Set(),corners=new Set();
+  for(const [skin,bubbleStyle,cornerStyle] of [['obsidian','prism','soft'],['warm','aura','sharp'],
+    ['crystal','classic','sharp'],['alabaster','prism','soft']]){
+    const dark=['obsidian','warm'].includes(skin);
+    const settings=normalizeConfig({language:'zh-CN',mascot:{enabled:false},liquidGlass:false,motionLevel:'off',
+      themeMode:dark?'dark':'light',[dark?'darkPalette':'lightPreset']:skin,bubbleStyle,cornerStyle});
+    await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),settings);
+    const look=await panel.evaluate(p=>{
+      const style=getComputedStyle(p);
+      return [style.backgroundColor,style.backgroundImage,style.borderRadius,style.color,style.animationName];
+    });
+    colors.add(look[0]+look[3]);fills.add(look[1]);corners.add(look[2]);
+    assert.equal(look[4],'none');
+  }
+  assert.equal(colors.size,4);assert.ok(fills.size>=3);assert.equal(corners.size,2);
+  await page.mouse.move(1,1);
+  await panel.waitFor({state:'detached'});
+});
+
+test('Metrics local switch is opt-in, isolates late snapshots and leaves no local readings after disable',async t=>{
+  const page=await usageFixture(t,{hideNativeRing:true});
+  page.setDefaultTimeout(4000);
+  const id='11111111-1111-4111-8111-111111111111',turn='22222222-2222-4222-8222-222222222222';
+  await page.evaluate(({id,turn})=>{
+    window.requests=[];
+    window.__codexPrismHostCall=raw=>{
+      const m=JSON.parse(raw);
+      if(m.type==='metricsSnapshot')requests.push({thread:m.thread,turn:m.turn,serial:m.serial});
+    };
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:'+id;
+    document.querySelector('#ring').remove();
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=turn;
+    document.querySelector('main').append(node);
+  },{id,turn});
+  const toggle=async()=>{
+    await page.keyboard.press('Alt+Shift+p');
+    await page.locator('[data-tab=appearance]').click();
+    await page.getByRole('switch',{name:'本地增强统计',exact:true}).click();
+    await page.keyboard.press('Alt+Shift+p');
+  };
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(()=>requests.length),0);
+  await toggle();
+  await page.waitForFunction(()=>requests.length>0);
+  const req=await page.evaluate(()=>requests.at(-1));
+  assert.equal(req.thread,id);assert.equal(req.turn,turn);
+  await page.evaluate(()=>{
+    window.acceptMetrics=serial=>window.__codexPrismMetrics(serial,{
+      complete:true,capacity:8000,messageTokens:200,messageMs:2500,ttft:1340,duration:10000,
+      last:{total:2000,input:1750,cached:875,output:250,reasoning:50},
+      session:{input:5000,cached:4000,output:600,total:5600,reasoning:150},
+      round:{input:4000,cached:3000,output:500,reasoning:100}
+    });
+    acceptMetrics(requests.at(-1).serial);
+  });
+  await page.waitForSelector('.cp-usage-speed b:text-is("80.0")');
+  assert.equal(await page.locator('.cp-usage-ttft strong').innerText(),'1.3s');
+  assert.equal(await page.locator('.cp-usage-context b').innerText(),'25%');
+  assert.equal(await page.locator('.cp-usage-cache b').innerText(),'80%');
+  await page.locator('.cp-usage').press('Enter');
+  const card=page.locator('#codex-prism-cache-details');
+  assert.match(await card.innerText(),/50.00 tok\/s/);
+  assert.match(await card.innerText(),/100 \(20%\)/);
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>document.querySelector('article').dataset.contentSearchTurnKey='33333333-3333-4333-8333-333333333333');
+  await page.waitForFunction(()=>requests.at(-1).turn.startsWith('3333'));
+  await page.evaluate(id=>acceptMetrics(id),req.serial);
+  await page.waitForTimeout(120);
+  assert.equal(await page.locator('.cp-usage-speed b').innerText(),'—');
+  await page.evaluate(()=>acceptMetrics(requests.at(-1).serial));
+  await page.waitForSelector('.cp-usage-speed b:text-is("80.0")');
+  await toggle();
+  await page.waitForSelector('.cp-usage-speed b:text-is("—")',{state:'attached'});
+  assert.equal(await page.locator('.cp-usage-speed').isVisible(),false);
+  assert.equal(await page.evaluate(()=>typeof window.__codexPrismMetrics),'undefined');
+});
+
+test('Capsule styles share one tooltip and guard against short-generation spikes',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const emit=(method,params)=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method,hostId:'local',params:{threadId:'one',turnId:'a',...params}}}));
+    report({method:'turn/started'});
+    report({contextWindow:10000,lastTotal:6300});
+    const item={id:'msg',type:'agentMessage',phase:'final_answer'};
+    emit('item/started',{item,startedAtMs:10000});
+    emit('item/completed',{item,contentTokenCount:664,completedAtMs:10232});
+  });
+  for(const [label,mode] of [['精简','compact'],['完整','full'],['标准','standard']]){
+    await page.keyboard.press('Alt+Shift+p');
+    await page.locator('[data-tab=appearance]').click();
+    await page.getByRole('group',{name:'胶囊样式'}).getByRole('button',{name:label,exact:true}).click();
+    await page.keyboard.press('Alt+Shift+p');
+    const bar=page.locator('.cp-usage[data-mode='+mode+']');
+    await bar.waitFor();
+    assert.equal(await bar.locator('.cp-usage-out').count(),mode==='full'?1:0);
+    assert.equal(await bar.locator('.cp-usage-cache').count(),mode==='compact'?0:1);
+    assert.doesNotMatch(await bar.innerText(),/2862/);
+    await bar.hover({position:{x:6,y:8}});
+    await page.locator('#codex-prism-cache-details').waitFor({state:'visible'});
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('TTFT keeps the same label and balanced separators for milliseconds, short and long seconds',async t=>{
+  const page=await usageFixture(t,{contextCapsule:false});
+  page.setDefaultTimeout(3000);
+  await populateUsage(page);
+  const panel=page.locator('#codex-prism-cache-details');
+  await page.locator('.cp-usage').hover();
+  await panel.waitFor();
+  assert.match(await panel.innerText(),/TTFT.*估算/);
+  const widths=[];
+  for(const [ms,value] of [[null,'1.8s'],[925,'925ms'],[3280,'3.3s'],[18900,'18.9s'],[125800,'125.8s']]){
+    if(ms!=null)await page.evaluate(ms=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method:'turn/completed',hostId:'local',
+        params:{threadId:'one',turnId:'a',turn:{id:'a',timeToFirstTokenMs:ms}}}})),ms);
+    await page.waitForFunction(value=>document.querySelector('.cp-usage-ttft strong').textContent===value,value);
+    const result=await page.locator('.cp-usage').evaluate(bar=>{
+      const rect=selector=>{
+        const range=document.createRange();
+        range.selectNodeContents(bar.querySelector(selector));
+        return range.getBoundingClientRect();
+      };
+      return {title:bar.querySelector('.cp-usage-ttft span').textContent,width:bar.getBoundingClientRect().width,
+        first:rect('.cp-usage-ttft span').left-rect('.cp-usage-speed span').right,
+        second:rect('.cp-usage-cache span').left-rect('.cp-usage-ttft strong').right};
+    });
+    assert.equal(result.title,'TTFT');
+    assert.ok(Math.abs(result.first-result.second)<1 && result.second<=17,JSON.stringify(result));
+    if(ms!=null)assert.doesNotMatch(await panel.innerText(),/估算/);
+    widths.push(result.width);
+  }
+  assert.ok(Math.max(...widths)-Math.min(...widths)<.2,JSON.stringify(widths));
+});
+
+test('TTFT records only the first text delta for the current turn',async t=>{
+  const page=await usageFixture(t);
+  await page.evaluate(()=>{
+    let now=1000;
+    performance.now=()=>now;
+    report({method:'turn/started'});
+    const emit=delta=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method:'item/agentMessage/delta',hostId:'local',params:{threadId:'one',turnId:'a',delta}}}));
+    emit(' ');
+    now=21400;
+    emit('Hello');
+    now=23000;
+    emit('world');
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-ttft strong')?.textContent==='20.4s',null,{timeout:2000});
+  await page.evaluate(()=>report({method:'turn/started',key:'b'}));
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-ttft strong')?.textContent==='—',null,{timeout:2000});
+});
+
+test('Desktop agentMessage start and a single report populate TTFT and speed',async t=>{
+  const page=await usageFixture(t);
+  await page.evaluate(()=>{
+    const emit=(method,params)=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,
+      data:{type:'mcp-notification',method,hostId:'local',params:{threadId:'one',turnId:'a',...params}}}));
+    let now=100;
+    performance.now=()=>now;
+    emit('turn/started',{turn:{id:'a',startedAtMs:performance.timeOrigin+100}});
+    emit('item/started',{item:{type:'reasoning'}});
+    now=4000;
+    emit('item/started',{item:{type:'agentMessage',text:'',startedAtMs:performance.timeOrigin+3882}});
+    now=5100;
+    emit('thread/tokenUsage/updated',{tokenUsage:{total:{outputTokens:5000},last:{outputTokens:100}}});
+    window.finishTiming=()=>emit('turn/completed',{turn:{id:'a',timeToFirstTokenMs:2600}});
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-ttft strong')?.textContent==='3.8s',null,{timeout:2000});
+  assert.equal(await page.locator('.cp-usage-speed b').innerText(),'20.0');
+  await page.evaluate(()=>finishTiming());
+  await page.waitForFunction(()=>document.querySelector('.cp-usage-ttft strong')?.textContent==='2.6s',null,{timeout:2000});
+});
+
+
+test('Image preview dismiss area and controls respect hidden parents',async t=>{
+  const page=await fixture(t);
+  for (const marker of ['data-testid','data-image-preview-toolbar','data-image-preview-navigation']) {
+    const result=await page.evaluate(marker=>{
+      const host=document.getElementById('codex-prism-dock-host');
+      const trigger=host.shadowRoot.querySelector('.trigger');
+      const {x,y,width,height}=trigger.getBoundingClientRect();
+      const hit=()=>document.elementFromPoint(x+width/2,y+height/2);
+      const preview=document.createElement('div');
+      preview.setAttribute(marker,marker==='data-testid'?'image-preview-dismiss-area':'');
+      const close=document.createElement('button');
+      Object.assign(close.style,{position:'fixed',left:x+'px',top:y+'px',width:width+'px',height:height+'px',zIndex:'9999'});
+      preview.append(close);
+      document.body.append(preview);
+      const clickable=hit()===close;
+      preview.hidden=true;
+      const restored=hit()===host;
+      const parent=document.createElement('div');
+      document.body.append(parent);
+      parent.append(preview);
+      preview.hidden=false;
+      parent.setAttribute('aria-hidden','true');
+      const parentHidden=hit()===host;
+      parent.remove();
+      return [clickable,restored,parentHidden,hit()===host];
+    },marker);
+    assert.deepEqual(result,[true,true,true,true],marker);
+  }
+});
+
+test('Browser comment overlays stay transparent when they inherit wallpaper styles',async t=>{
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  await page.waitForSelector('#codex-prism-wallpaper-layer',{state:'attached'});
+  for(const themeMode of ['dark','light']){
+    await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,false),
+      normalizeConfig({themeMode,wallpaper:{enabled:true,scene:'aurora'}}));
+    const colors=await page.evaluate(()=>{
+      // Codex mirrors the host theme and styles into a transparent comment
+      // window, but the wallpaper element stays in the original document.
+      const frame=document.createElement('iframe');
+      document.body.append(frame);
+      const overlay=frame.contentDocument;
+      for(const attr of document.documentElement.attributes)
+        overlay.documentElement.setAttribute(attr.name,attr.value);
+      overlay.documentElement.classList.add('compact-window');
+      overlay.documentElement.style.background='transparent';
+      overlay.body.style.background='transparent';
+      for(const style of document.head.querySelectorAll('style'))
+        overlay.head.append(overlay.importNode(style,true));
+      const host=getComputedStyle(document.documentElement).backgroundColor;
+      const popup=frame.contentWindow.getComputedStyle(overlay.documentElement).backgroundColor;
+      frame.remove();
+      return {host,popup};
+    });
+    assert.notEqual(colors.host,'rgba(0, 0, 0, 0)');
+    assert.equal(colors.popup,'rgba(0, 0, 0, 0)');
+  }
+});
+test('usage follows toolbar reflow without covering a single-line editor',async t=>{
+  const page=await usageFixture(t);
+  await populateUsage(page);
+  page.setDefaultTimeout(3500);
+  await page.locator('[data-composer-leading-controls]').evaluate(group=>{
+    group.style.display='flex';
+    group.querySelector('button').style.width='28px';
+    group.insertAdjacentHTML('beforeend','<button data-composer-navigation-target="permissions" style="width:76px">完全访问</button>');
+  });
+  const layout=async single=>page.evaluate(single=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const compact=single && innerWidth<800;
+    box.style.height=compact?'60px':'143px';
+    box.style.minHeight=compact?'0':'';
+    box.dataset.composerLayout=single?'single-line':'multi-line';
+    const input=box.querySelector('[data-composer-input-layout]');
+    input.style.height=single?'40px':'72px';
+    input.style.width=single?'71%':'100%';
+    box.querySelector('.ProseMirror p').textContent='测试文字'.repeat(12);
+    const tools=box.querySelector('[data-composer-body]');
+    tools.style.position='absolute';
+    tools.style.inset=(single?12:92)+'px 0 auto';
+  },single);
+  for(const [single,width] of [[true,1260],[false,1260],[false,690],[true,690],[true,1260],[false,1260]]){
+    await page.setViewportSize({width,height:700});
+    await layout(single);
+    await page.waitForTimeout(170);
+    const result=await page.evaluate(()=>{
+      const bar=document.querySelector('.cp-usage'),a=bar.getBoundingClientRect();
+      const b=document.querySelector('[data-composer-input-layout]').getBoundingClientRect();
+      const ring=document.querySelector('#ring').getBoundingClientRect();
+      const tools=document.querySelector('[data-composer-body]').getBoundingClientRect();
+      const box=document.querySelector('[data-composer-surface-variant]').getBoundingClientRect();
+      const hit=document.elementFromPoint(a.left+a.width/2,a.top+a.height/2);
+      return {visible:bar.checkVisibility({visibilityProperty:true}),hit:bar.contains(hit),
+        overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,
+        mode:bar.dataset.cpStats,dy:Math.abs(a.top+a.height/2-ring.top-ring.height/2),
+        top:a.top,bottom:a.bottom,toolsBottom:tools.bottom,boxBottom:box.bottom,content:bar.innerText};
+    });
+    const row=single||width<800,info=JSON.stringify({single,width,...result});
+    assert.ok(result.visible && !result.overlap && result.hit,info);
+    assert.equal(result.mode,row?'row':'inline',info);
+    if(row)assert.ok(result.top>=result.toolsBottom-1 && result.bottom<=result.boxBottom+1,info);
+    else assert.ok(result.dy<1,info);
+    for(const label of ['55.0','TTFT','76%'])assert.ok(result.content.includes(label),info);
+    await page.locator('[data-composer-navigation-target="permissions"]').click({trial:true});
+    await page.locator('[data-selected-reasoning-effort]').click({trial:true});
+    await page.locator('#send').click({trial:true});
+  }
+});
+
+test('home heatmap yields to attachments and returns after the composer shrinks',async t=>{
+  const open=await taskWindows(t,heatHome);
+  const page=await open('index');
+  await enableHeat(page);await heatWait(page,0);
+  await page.setViewportSize({width:1060,height:620});
+  const box=page.locator('[data-composer-surface-variant]');
+  await box.evaluate(el=>{
+    const tray=document.createElement('div');
+    tray.setAttribute('data-composer-attachments','');
+    tray.style.height='285px';
+    el.prepend(tray);
+  });
+  await page.waitForTimeout(300);
+  const r=await box.boundingBox();
+  assert.ok(r.y+r.height<=620,JSON.stringify(r));
+  await box.locator('[data-composer-attachments]').evaluate(el=>el.remove());
+  await page.locator(heatPanel).waitFor({state:'visible',timeout:2500});
+});
+
+const splitThread=html.replace('<div data-app-shell-fade="true">','<div data-app-shell-main-pane data-app-shell-workspace-layout="split" style="position:relative;width:72%;height:100%;isolation:isolate"><div data-app-shell-fade="true">')
+  .replace('<div class="host-footer">',`<div style="min-height:100%;display:flex;flex-direction:column">
+    <div data-thread-user-message-navigation-content style="display:flex;flex-direction:column;padding-bottom:32px;flex:1 0 auto">
+      <div data-user-message-bubble data-user-message-has-prompt style="margin-top:auto">
+        <div class="break-words whitespace-pre-wrap opacity-70" style="opacity:.7">Sample</div>
+        <button style="opacity:.7">Copy</button>
+      </div>
+    </div><div style="flex:none;height:114px"></div></div><div class="host-footer">`)
+  .replace('<div data-app-action-timeline-scroll>','<div data-app-action-timeline-scroll style="height:100%;overflow:auto">')
+  .replace('</main>','</div><section style="position:absolute;inset:0 0 0 72%">Summary</section></main>');
+
+test('Split thread keeps prompt text readable without changing actions or classic bubbles',async t=>{
+  const cfg={themeMode:'dark',wallpaper:{enabled:true,scene:'aurora'},bubbleStyle:'prism',mascot:{enabled:false}};
+  const page=await fixture(t,cfg,splitThread);
+  await page.waitForSelector('.cp-wp-media');
+  const shadow=()=>page.locator('.opacity-70').evaluate(el=>getComputedStyle(el).textShadow);
+  assert.notEqual(await shadow(),'none');
+  const opacity=()=>page.locator('[data-user-message-bubble] > :is(.opacity-70,button)').evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).opacity));
+  assert.deepEqual(await opacity(),['1','0.7']);
+  // Sample the composited bubble, with the brightest and darkest wallpaper.
+  async function contrast(backdrop){
+    await page.addStyleTag({content:'#codex-prism-wallpaper-layer{background:'+backdrop+'!important}.cp-wp-media{visibility:hidden}[data-user-message-bubble]{padding:20px}'});
+    const box=await page.locator('[data-user-message-bubble]').boundingBox();
+    const png=await page.screenshot({clip:{x:Math.round(box.x+160),y:Math.round(box.y+28),width:3,height:3}});
+    const ratio=await page.evaluate(async data=>{
+      const img=new Image();
+      img.src='data:image/png;base64,'+data;
+      await img.decode();
+      const ctx=document.createElement('canvas').getContext('2d');
+      ctx.drawImage(img,0,0);
+      ctx.fillStyle=getComputedStyle(document.querySelector('.opacity-70')).color;
+      ctx.fillRect(3,0,1,1);
+      const lum=x=>[...ctx.getImageData(x,0,1,1).data].slice(0,3).reduce((v,n,i)=>{
+        const c=n/255;
+        return v+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+      },.05);
+      return Math.max(lum(1),lum(3))/Math.min(lum(1),lum(3));
+    },png.toString('base64'));
+    assert.ok(ratio>=4.5,backdrop+' contrast '+ratio);
+  }
+  await contrast('white');
+  await hostPatch(page,{...cfg,themeMode:'light',bubbleStyle:'aura'});
+  await contrast('black');
+  assert.deepEqual(await opacity(),['1','0.7']);
+  await hostPatch(page,{...cfg,bubbleStyle:'classic'});
+  assert.deepEqual(await opacity(),['0.7','0.7']);
+  assert.equal(await shadow(),'none');
+});
+
+test('Split thread reserves the last line only while pets are present',async t=>{
+  const page=await fixture(t,{mascot:{enabled:true}},splitThread);
+  await page.setViewportSize({width:1079,height:540});
+  const gap=()=>page.evaluate(()=>document.querySelector('[data-composer-surface-variant]').getBoundingClientRect().top-document.querySelector('[data-user-message-bubble]').getBoundingClientRect().bottom);
+  await page.waitForSelector('.cp-dual-stage');
+  assert.ok(await gap()>=64,String(await gap()));
+  await hostPatch(page,{mascot:{enabled:false}});
+  await page.waitForSelector('.cp-dual-stage',{state:'detached'});
+  assert.equal(await gap(),32);
+  const rail=page.locator('[data-app-action-timeline-scroll]');
+  await rail.evaluate(el=>{
+    el.querySelector('[data-thread-user-message-navigation-content]').style.minHeight='1800px';
+    el.scrollTop=el.scrollHeight;
+  });
+  await page.waitForTimeout(450);
+  await hostPatch(page,{mascot:{enabled:true}});
+  await page.waitForSelector('.cp-dual-stage');
+  assert.ok(await gap()>=64,String(await gap()));
+  await hostPatch(page,{mascot:{enabled:false}});
+  await rail.evaluate(el=>el.scrollTop=237);
+  await page.waitForTimeout(450);
+  await hostPatch(page,{mascot:{enabled:true}});
+  await page.waitForSelector('.cp-dual-stage');
+  assert.equal(await rail.evaluate(el=>el.scrollTop),237);
+});
+
+test('Split thread ripples follow the chat column and drift after pointer activity settles',async t=>{
+  const cfg={ripple:'all',motionLevel:'ultra',onDemand:true,mascot:{enabled:false}};
+  const page=await fixture(t,cfg,splitThread);
+  await page.waitForSelector('.cp-runes');
+  await page.evaluate(()=>{
+    window.framesPainted=0;
+    for(const [proto,key] of [[WebGL2RenderingContext.prototype,'drawArrays'],[CanvasRenderingContext2D.prototype,'putImageData']]){
+      const original=proto[key];
+      proto[key]=function(...args){
+        if(this.canvas.matches?.('.cp-runes'))framesPainted++;
+        return original.apply(this,args);
+      };
+    }
+  });
+  await page.mouse.move(500,300);
+  await page.waitForTimeout(1150);
+  await page.evaluate(()=>{framesPainted=0});
+  await page.waitForTimeout(1050);
+  const count=await page.evaluate(()=>framesPainted);
+  assert.ok(count>=2&&count<=8,String(count));
+  await page.waitForTimeout(3250);
+  const idle=await page.evaluate(()=>framesPainted);
+  await page.waitForTimeout(700);
+  assert.equal(await page.evaluate(()=>framesPainted),idle);
+  await page.mouse.move(530,300);
+  await page.waitForFunction(n=>framesPainted>n,idle,{timeout:2000});
+  const aligned=()=>page.evaluate(()=>Math.abs(document.querySelector('.cp-runes').getBoundingClientRect().width-document.querySelector('[data-app-shell-main-pane]').getBoundingClientRect().width)<2);
+  assert.ok(await aligned());
+  await page.locator('[data-app-shell-main-pane]').evaluate(el=>el.style.width='60%');
+  await page.waitForFunction(()=>Math.abs(document.querySelector('.cp-runes').getBoundingClientRect().width-document.querySelector('[data-app-shell-main-pane]').getBoundingClientRect().width)<2,null,{timeout:2000});
+  await hostPatch(page,{...cfg,ripple:'home'});
+  await page.waitForSelector('.cp-runes',{state:'detached',timeout:2000});
+});
+
+async function twoChatPanes(t,localMetrics){
+  const page=await usageFixture(t,{localMetrics,usageMode:'standard',contextCapsule:false,cacheHitRate:true,outputTps:true,hideNativeRing:true,mascot:{enabled:true}});
+  page.setDefaultTimeout(3500);
+  await page.evaluate(()=>{
+   const m=document.querySelector('main'),wrap=document.querySelector('[data-app-action-timeline-scroll]');
+   const ids=[1,2,3,4].map(j=>String(j).repeat(8)+'-1111-2222-3333-000000000000');
+   const sid=document.querySelector('[data-app-action-sidebar-thread-id]');sid.dataset.appActionSidebarThreadId='local:'+ids[0];
+   const pane=document.createElement('div');
+   pane.setAttribute('data-app-shell-active-page','true');
+   Object.assign(pane.style,{position:'absolute',inset:'0',display:'flex'});
+   window.calls=[];
+   window.__codexPrismHostCall=raw=>{
+     const q=JSON.parse(raw);if(q.type!=='metricsSnapshot')return;
+     const i=ids.indexOf(q.thread),j=ids.indexOf(q.turn)-2;
+     calls.push([i,j]);
+     const last={input:1000,cached:i===0?600:880,output:140,total:1140};
+     setTimeout(()=>window.__codexPrismMetrics?.(q.serial,i===j?{complete:true,capacity:8000,duration:10000,ttft:i?6600:2200,messageMs:5000,messageTokens:i?300:200,last,session:last,round:last}:null),i?10:100);
+   };
+   for(const i of [0,1]){
+     const side=document.createElement('section');
+     side.dataset.side=i?'R':'L';side.setAttribute('data-app-shell-focus-area','');
+     if(i)side.setAttribute('data-app-shell-pane-content-viewport','');else {side.setAttribute('data-app-shell-main-pane','');side.dataset.appShellWorkspaceLayout='split';}
+     Object.assign(side.style,{width:'50%',height:'100%',position:'relative'});
+     const rail=wrap.cloneNode(true);
+     rail.querySelectorAll('.cp-usage,#codex-prism-mascot-host,.cp-smooth-caret,.cp-prism-rim-cv').forEach(el=>el.remove());
+     const turn=document.createElement('article');turn.dataset.turnTranscript='';turn.dataset.contentSearchTurnKey=ids[i+2];turn.style.height='30px';
+     const owner={memoizedProps:{hostId:'local',conversationId:ids[i]}};
+     turn.__reactFiber$test={return:owner,child:{memoizedProps:{turn:{turnId:ids[i+2],turnStartedAtMs:1000,items:[{type:'agentMessage',startedAtMs:i?8000:3500}]}}}};
+     rail.querySelector('[data-composer-surface-variant]').__reactFiber$test=owner;
+     rail.prepend(turn);side.append(rail);pane.append(side);
+   }
+   wrap.replaceWith(pane);
+   window.choose=side=>document.querySelector('[data-side='+side+'] .ProseMirror').focus();
+   window.emitReport=i=>window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,data:{type:'mcp-notification',method:'thread/tokenUsage/updated',hostId:'local',params:{threadId:ids[i],turnId:ids[i+2],tokenUsage:{total:{inputTokens:1000,outputTokens:140,cachedInputTokens:i?880:600},last:{inputTokens:1000,outputTokens:140,cachedInputTokens:i?880:600}}}}}));
+    window.choose('R');
+  });
+  return page;
+}
+
+test('Side chat reads both local turns independently, including replies in reverse order and focus changes',async t=>{
+  const page=await twoChatPanes(t,true);
+  const left=page.locator('section[data-side=L]'),right=page.locator('section[data-side=R]');
+  await page.waitForTimeout(450);
+  assert.equal(await page.locator('.cp-usage').count(),2);
+  await left.locator('.cp-usage-speed b:text-is("40.0")').waitFor();
+  await right.locator('.cp-usage-speed b:text-is("60.0")').waitFor();
+  const values=async pane=>pane.locator('.cp-usage :is(b,strong)').allTextContents();
+  for(const side of ['L','R','L']){
+    await page.evaluate(side=>window.choose(side),side);
+    const active=side==='L'?left:right;
+    await active.locator('.cp-dual-stage').waitFor();
+    assert.equal(await page.locator('.cp-dual-stage').count(),1);
+    assert.deepEqual(await values(left),['60%','40.0','2.2s']);
+    assert.deepEqual(await values(right),['88%','60.0','6.6s']);
+    assert.equal(await page.locator('#codex-prism-cache-details').count(),0);
+  }
+  for(const pane of [right,left]){
+    const trigger=pane.locator('.cp-usage');
+    await trigger.hover();
+    await page.waitForSelector('#codex-prism-cache-details');
+    await page.waitForFunction(side=>document.querySelector('section[data-side='+side+'] [aria-describedby="codex-prism-cache-details"]'),pane===left?'L':'R');
+    assert.equal(await page.locator('#codex-prism-cache-details').count(),1);
+  }
+  assert.ok(await page.evaluate(()=>calls.length>=2 && calls.every(([a,b])=>a===b)));
+  await right.evaluate(node=>node.remove());
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.cp-usage').count(),1);
+  assert.deepEqual(await values(left),['60%','40.0','2.2s']);
+});
+
+test('Side chat keeps live usage on the correct side with enhancement off and a shared selected row',async t=>{
+  const page=await twoChatPanes(t,false);
+  await page.waitForTimeout(350);
+  await page.evaluate(()=>{window.choose('L');window.emitReport(1);window.emitReport(0)});
+  await page.waitForTimeout(180);
+  const values=()=>page.locator('section .cp-usage-cache b').allTextContents();
+  assert.deepEqual(await values(),['60%','88%']);
+  await page.evaluate(()=>{window.choose('R');window.emitReport(0);window.emitReport(1)});
+  await page.waitForTimeout(160);
+  assert.deepEqual(await values(),['60%','88%']);
+  assert.deepEqual(await page.locator('section .cp-usage-ttft strong').allTextContents(),['2.5s','7.0s']);
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+});
+
+test('Single chat uses compact metrics and wraps only when the model would be covered',async t=>{
+  const page=await usageFixture(t,{hideNativeRing:true,contextCapsule:false});
+  await populateUsage(page);
+  await page.evaluate(()=>{
+    const group=document.querySelector('[data-composer-leading-controls]');
+    group.style.display='flex';group.querySelector('button').style.width='28px';
+    group.insertAdjacentHTML('beforeend','<button data-composer-navigation-target="permissions" style="width:70px">完全访问</button>');
+    const permissions=group.lastElementChild,box=group.closest('[data-composer-surface-variant]');
+    const tools=box.querySelector('[data-composer-trailing-controls]');
+    tools.style.gap='4px';
+    const left=permissions.getBoundingClientRect().right-box.getBoundingClientRect().left;
+    box.style.width=left+7+box.querySelector('.cp-usage').offsetWidth+10+tools.offsetWidth-20+'px';
+  });
+  await page.waitForTimeout(250);
+  const bar=page.locator('.cp-usage');
+  assert.equal(await bar.getAttribute('data-cp-stats'),'inline');
+  assert.deepEqual(await bar.evaluate(b=>[getComputedStyle(b).fontSize,getComputedStyle(b).fontWeight,
+    getComputedStyle(b.querySelector('svg')).width,getComputedStyle(b.querySelector('.cp-usage-speed')).gap]),
+    ['14px','500','13px','2px']);
+  const x=await bar.boundingBox(),model=page.locator('[data-selected-reasoning-effort]');
+  assert.ok(x.x+x.width+5<(await model.boundingBox()).x);
+  await model.click({trial:true,timeout:2000});
+  const box=page.locator('[data-composer-surface-variant]');
+  await box.evaluate(el=>el.style.width=el.offsetWidth-24+'px');
+  await page.waitForSelector('.cp-usage[data-cp-tight][data-cp-stats="inline"]',{timeout:2200});
+  const narrow=await bar.boundingBox();
+  assert.ok(narrow.width<x.width && narrow.x+narrow.width+5<(await model.boundingBox()).x);
+  assert.equal(await bar.evaluate(b=>getComputedStyle(b).fontSize),'14px');
+  await model.click({trial:true,timeout:2000});
+  await box.evaluate(el=>el.style.width=el.offsetWidth-35+'px');
+  await page.waitForSelector('.cp-usage[data-cp-stats="row"]',{timeout:2200});
+  await model.click({trial:true,timeout:2000});
+});
+
+test('Chat pets stay translucent and pass pointers through until the transcript returns to the bottom',async t=>{
+  const page=await fixture(t,{mascot:{enabled:true,group:'quad',minis:true},adaptiveFps:true},splitThread);
+  const stage=page.locator('.cp-dual-stage');
+  await stage.waitFor();
+  const result=await stage.evaluate(async host=>{
+    const rail=host.closest('[data-app-action-timeline-scroll]');
+    const actor=host.querySelector('.cp-rig-mascot-actor'),mini=host.querySelector('.cp-rig-mini-crab-canvas');
+    const hit=()=>getComputedStyle(actor,'::before').pointerEvents;
+    rail.querySelector('[data-thread-user-message-navigation-content]').style.minHeight='2600px';
+    rail.scrollTop=rail.scrollHeight;
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    await wait(450);
+    const before=hit();
+    rail.scrollTop-=80;
+    await new Promise(requestAnimationFrame);
+    const immediate=hit();
+    const frames=new Set();
+    for(let i=0;i<10;i++){
+      await wait(110);
+      rail.scrollTop-=80;
+      frames.add([...host.querySelectorAll('.cp-rig-mascot-canvas')].map(c=>c.toDataURL()).join());
+    }
+    return {before,immediate,opacity:getComputedStyle(host).opacity,main:hit(),mini:getComputedStyle(mini).pointerEvents,
+      animated:frames.size>1,play:getComputedStyle(actor).animationPlayState};
+  });
+  assert.deepEqual(result,{before:'auto',immediate:'none',opacity:'0.4',main:'none',mini:'none',animated:true,play:'running'});
+  await page.waitForTimeout(800);
+  const reading=await stage.evaluate(host=>[
+    getComputedStyle(host).opacity,
+    getComputedStyle(host.querySelector('.cp-rig-mascot-actor'),'::before').pointerEvents,
+    getComputedStyle(host.querySelector('.cp-rig-mini-crab-canvas')).pointerEvents
+  ]);
+  assert.deepEqual(reading,['0.4','none','none']);
+  await page.locator('[data-app-action-timeline-scroll]').evaluate(el=>el.scrollTop=el.scrollHeight);
+  await page.waitForFunction(()=>{
+    const stage=document.querySelector('.cp-dual-stage');
+    return getComputedStyle(stage).opacity==='1' &&
+      getComputedStyle(stage.querySelector('.cp-rig-mascot-actor'),'::before').pointerEvents==='auto' &&
+      getComputedStyle(stage.querySelector('.cp-rig-mini-crab-canvas')).pointerEvents==='auto';
+  },null,{timeout:2500});
+});
+
+test('A wheel gesture starting on a pet scrolls the transcript exactly once even with adaptive FPS off',async t=>{
+  const page=await fixture(t,{mascot:{enabled:true,group:'solo'},adaptiveFps:false,
+    performanceMode:true,freezeOnScroll:false},splitThread);
+  const rail=page.locator('[data-app-action-timeline-scroll]');
+  const actor=page.locator('.cp-rig-mascot-actor');
+  await actor.waitFor();
+  await rail.evaluate(el=>{
+    el.querySelector('[data-thread-user-message-navigation-content]').style.minHeight='2300px';
+    el.scrollTop=el.scrollHeight;
+  });
+  await page.waitForTimeout(450);
+  const r=await actor.boundingBox();
+  await page.mouse.move(r.x+r.width/2,r.y+r.height-18);
+  const before=await rail.evaluate(el=>el.scrollTop);
+  const dy=-140;
+  assert.ok(before>140);
+  await page.mouse.wheel(0,dy);
+  await page.waitForSelector('.cp-dual-stage[data-cp-scroll-hold="chat"]',{timeout:2000});
+  await page.waitForSelector('.cp-dual-stage:not([data-cp-scroll-hold])',{timeout:2000});
+  assert.equal(await rail.evaluate(el=>el.scrollTop),before+dy);
+  const zoom=await actor.evaluate(el=>el.dispatchEvent(new WheelEvent('wheel',
+    {deltaY:100,ctrlKey:true,bubbles:true,cancelable:true})));
+  assert.equal(zoom,true);
+  assert.equal(await rail.evaluate(el=>el.scrollTop),before+dy);
+});
+
+test('Pets stay visible during and after transcript scrolling without moving the reader',async t=>{
+  const page=await fixture(t,{mascot:{enabled:true},adaptiveFps:true},splitThread);
+  const rail=page.locator('[data-app-action-timeline-scroll]');
+  const stage=await page.waitForSelector('.cp-dual-stage');
+  const visible=()=>stage.evaluate(n=>n.checkVisibility({opacityProperty:true,visibilityProperty:true}));
+  await rail.evaluate(el=>{
+    el.querySelector('[data-thread-user-message-navigation-content]').style.minHeight='2200px';
+    el.scrollTop=el.scrollHeight;
+  });
+  for(const distance of [2,25,650,1,0]){
+    await rail.evaluate((el,px)=>el.scrollTop=el.scrollHeight-el.clientHeight-px,distance);
+    await page.waitForSelector('.cp-dual-stage[data-cp-scroll-hold]',{timeout:2000});
+    assert.ok(await visible(),'while scrolling '+distance+'px from bottom');
+    await page.waitForSelector('.cp-dual-stage:not([data-cp-scroll-hold])',{timeout:2000});
+    assert.ok(await visible(),'after settling '+distance+'px from bottom');
+    assert.equal(await stage.evaluate(n=>getComputedStyle(n).opacity),distance>1?'0.4':'1');
+    const remaining=await rail.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop);
+    assert.ok(Math.abs(remaining-distance)<2,String(remaining));
+  }
+});
+
+test('Side chat pets follow each transcript position across focus changes and content resizing',async t=>{
+  const page=await twoChatPanes(t,true);
+  await page.evaluate(()=>{
+    for(const pane of document.querySelectorAll('section[data-side]')){
+      const rail=pane.querySelector('[data-app-action-timeline-scroll]');
+      rail.style.cssText='height:100%;overflow:auto';
+      rail.querySelector('article').style.height='2200px';
+      rail.scrollTop=rail.scrollHeight-rail.clientHeight-(pane.dataset.side==='L'?420:0);
+    }
+  });
+  const check=async(side,opacity)=>{
+    await page.waitForFunction(([side,opacity])=>{
+      const stage=document.querySelector('section[data-side='+side+'] .cp-dual-stage');
+      return stage && getComputedStyle(stage).opacity===opacity &&
+        !stage.hasAttribute('data-cp-scroll-hold');
+    },[side,opacity],{timeout:3000});
+  };
+  await check('R','1');
+  await page.evaluate(()=>window.choose('L'));
+  await check('L','0.4');
+  await page.evaluate(()=>window.choose('R'));
+  await check('R','1');
+  // Growing the last message changes the gap even without a scroll event.
+  const article=page.locator('section[data-side=R] article');
+  await article.evaluate(el=>el.style.height='2500px');
+  await check('R','0.4');
+  await article.evaluate(el=>el.style.height='2200px');
+  await check('R','1');
+  await page.evaluate(()=>window.choose('L'));
+  await check('L','0.4');
+});
+
+test('Side chat tab changes discard late replies while the primary keeps its own measurements',async t=>{
+  const page=await twoChatPanes(t,true);
+  const left=page.locator('section[data-side=L]'),right=page.locator('section[data-side=R]');
+  await left.locator('.cp-usage-speed b:text-is("40.0")').waitFor();
+  await right.locator('.cp-usage-speed b:text-is("60.0")').waitFor();
+  await page.evaluate(()=>{
+    const panel=document.querySelector('section[data-side=R]');
+    const turn=panel.querySelector('[data-turn-transcript]');
+    const editor=panel.querySelector('[data-composer-surface-variant]');
+    window.pending=[];
+    const previous=window.__codexPrismHostCall;
+    window.__codexPrismHostCall=raw=>{
+      const q=JSON.parse(raw);
+      if(q.type!=='metricsSnapshot'||!q.side)return previous(raw);
+      const last={input:1000,cached:950,output:70,total:1070};
+      pending.push(tokens=>window.__codexPrismMetrics?.(q.serial,{complete:true,capacity:8000,ttft:7500,
+        messageMs:1000,messageTokens:tokens,round:last,last,session:last}));
+    };
+    window.switchTab=n=>{
+      const uuid=i=>String(i).repeat(8)+'-1111-2222-3333-000000000000';
+      const owner={memoizedProps:{hostId:'local',conversationId:uuid(n)}};
+      editor.__reactFiber$test=owner;
+      turn.__reactFiber$test={return:owner};
+      turn.dataset.contentSearchTurnKey=uuid(n+1);
+    };
+    switchTab(5);
+  });
+  await page.waitForFunction(()=>pending.length===1);
+  await page.evaluate(()=>window.switchTab(7));
+  await page.waitForFunction(()=>pending.length===2);
+  await page.evaluate(()=>{pending[1](70);pending[0](99)});
+  await right.locator('.cp-usage-speed b:text-is("70.0")').waitFor();
+  await right.evaluate(el=>el.remove());
+  await page.waitForTimeout(220);
+  await page.evaluate(()=>pending[1](99));
+  assert.equal(await left.locator('.cp-usage-speed b').textContent(),'40.0');
+  assert.equal(await page.locator('.cp-usage').count(),1);
+});
+
+test('Side chat keeps both 563px and 617px composers level with full speed, TTFT and cache labels',async t=>{
+  const page=await twoChatPanes(t,true);
+  await page.locator('section[data-side=L] .cp-usage-speed b:text-is("40.0")').waitFor();
+  await page.locator('section[data-side=R] .cp-usage-speed b:text-is("60.0")').waitFor();
+  // Match the desktop permissions button, hidden native ring, model and two actions.
+  await page.evaluate(()=>{
+    for(const pane of document.querySelectorAll('section[data-side]')){
+      const box=pane.querySelector('[data-composer-surface-variant]');
+      box.style.width=pane.dataset.side==='L'?'563px':'617px';
+      const tools=box.querySelector('[data-composer-body]');
+      tools.style.paddingInline='8px';
+      const group=tools.querySelector('[data-composer-leading-controls]');
+      group.style.display='flex';group.querySelector('button').style.width='28px';
+      group.insertAdjacentHTML('beforeend','<button data-composer-navigation-target="permissions" style="width:70px">完全访问</button>');
+      const tail=tools.querySelector('[data-composer-trailing-controls]');
+      tail.style.gap='4px';
+      tail.querySelector('[data-selected-reasoning-effort]').style.width='141px';
+      tail.querySelector('#send').style.width='28px';
+      tail.querySelector('#send').style.marginLeft='4px';
+      tail.querySelector('#send').insertAdjacentHTML('beforebegin','<button style="width:28px;margin-left:4px">Mic</button>');
+    }
+  });
+  const left=page.locator('section[data-side=L]'),right=page.locator('section[data-side=R]');
+  const layout=()=>page.evaluate(()=>[...document.querySelectorAll('section[data-side]')].map(pane=>{
+    const box=pane.querySelector('[data-composer-surface-variant]'),bar=box.querySelector('.cp-usage');
+    const a=bar.getBoundingClientRect(),b=box.getBoundingClientRect();
+    const p=box.querySelector('[data-composer-navigation-target="permissions"]').getBoundingClientRect();
+    const model=box.querySelector('[data-selected-reasoning-effort]').getBoundingClientRect();
+    return {mode:bar.dataset.cpStats,top:b.top,height:b.height,gap:a.left-p.right,space:model.left-a.right,
+      width:a.width,dy:Math.abs(a.top+a.height/2-p.top-p.height/2),labels:bar.innerText,clipped:bar.scrollWidth>bar.clientWidth+1};
+  }));
+  const check=async()=>{
+    await page.waitForTimeout(200);
+    const result=await layout(),info=JSON.stringify(result);
+    for(const r of result){
+      assert.equal(r.mode,'inline',info);
+      assert.ok(r.gap>=4 && r.space>=5 && r.dy<1.5 && !r.clipped,info);
+      for(const text of ['tok/s','TTFT','缓存','%'])assert.ok(r.labels.includes(text),info);
+    }
+    assert.ok(Math.abs(result[0].height-result[1].height)<1 && Math.abs(result[0].top-result[1].top)<1,info);
+    return result;
+  };
+  await check();
+  for(const pane of [left,right]){
+    for(const button of ['[data-composer-navigation-target="permissions"]','[data-selected-reasoning-effort]','#send'])
+      await pane.locator(button).click({trial:true});
+  }
+  await left.locator('.cp-usage').hover();
+  await page.waitForSelector('#codex-prism-cache-details');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(10,10);
+  const box=left.locator('[data-composer-surface-variant]');
+  await box.evaluate(b=>b.style.width='455px');
+  await left.locator('.cp-usage[data-cp-stats="row"]').waitFor();
+  await box.evaluate(b=>b.style.width='563px');
+  await check();
+  await page.locator('[data-app-shell-active-page]').evaluate(el=>el.style.zoom='1.25');
+  await check();
+  const density=()=>left.locator('.cp-usage').evaluate(bar=>{
+    const style=getComputedStyle(bar);
+    return {font:style.fontSize,weight:style.fontWeight,family:style.fontFamily,spacing:style.letterSpacing,
+      ring:getComputedStyle(bar.querySelector('svg')).width,gap:getComputedStyle(bar.querySelector('.cp-usage-speed')).gap,
+      width:bar.offsetWidth,mode:bar.dataset.cpStats};
+  });
+  const paired=await density();
+  assert.equal(paired.font,'14px');
+  assert.equal(await right.locator('.cp-usage').evaluate(b=>getComputedStyle(b).fontSize),'14px');
+  await right.evaluate(p=>p.remove());
+  await page.waitForTimeout(200);
+  assert.deepEqual(await density(),paired);
+  for(const width of [591,736]){
+    await box.evaluate((b,w)=>b.style.width=w+'px',width);
+    await page.waitForTimeout(200);
+    const [single]=await layout();
+    assert.equal((await density()).font,'14px');
+    assert.equal(single.mode,'inline');
+    assert.ok(single.gap>=4 && single.space>=5 && single.dy<1.5 && !single.clipped,JSON.stringify(single));
+  }
+  await left.locator('.cp-usage').hover();
+  await page.waitForSelector('#codex-prism-cache-details');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#codex-prism-cache-details',{state:'detached'});
+  assert.equal(await page.locator('.cp-usage').count(),1);
 });

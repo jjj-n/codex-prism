@@ -1,5 +1,48 @@
 # 更新日志 · Changelog
 
+## [v0.4.4](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.4) · 2026-12-23
+
+### 对话壁纸、文字和桌宠
+
+- 修复新版 Codex 左侧有壁纸、对话区却是黑底的问题。关闭壁纸时恢复原生背景。
+- 改善棱镜和柔雾气泡内部分自发消息的文字对比度，保留经典气泡和按钮原有样式。
+- 字符波纹选择「全部」时，已有对话中也会缓慢刷新。打开摘要栏时，光效跟随对话区域调整大小。保留空闲暂停、轻量模式和系统减少动效设置。
+- 桌宠开启时为末条消息多留 38 像素。翻看历史消息时保持原有阅读位置。
+
+**更新方式**　v0.2.0 至 v0.4.3 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**。本次修复均包含在签名界面包中。想让波纹出现在已有对话中，请选 **外观 → 字符波纹 → 全部**。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Linux.tar.gz)
+
+### Conversation backgrounds, text and pets
+
+- Restore wallpaper behind the conversation when newer Codex builds paint an opaque layer over it. Disabling wallpaper restores the native background.
+- Improve contrast for dimmed prompt text in Prism and Mist bubbles. Classic bubbles and action buttons retain their original styling.
+- With Character ripples set to All, existing conversations keep a slow animation between pointer movements. Effects follow the chat width when the summary panel opens and respect idle, lightweight and reduced motion settings.
+- Leave 38 extra pixels above the composer for pets while preserving the reading position in older messages.
+
+**Update**　On v0.2.0 through v0.4.3, use **Alt + Shift + P → System → Live UI updates → Check for updates**. All fixes are available in the signed UI package. Select **Appearance → Character ripples → All** to enable ripples in existing conversations.
+
+## [v0.4.3](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.3) · 2026-12-23
+
+### Windows 更新后重连与界面修复
+
+- **Windows 完整升级**　修复 Codex 更新后端口文件缺失或过期，导致 Prism 无法接入的问题。优先读取原文件，必要时只尝试同一用户和会话中身份已核实的官方主进程。无法确认唯一端点时停止接入，不改写官方文件。[#19](https://github.com/XiGuaOhh/codex-prism/issues/19)
+- **输入区**　用量条随输入框布局变化重新定位。单行文字与用量条争用空间时暂时收起用量条。首页附件把输入框挤出窗口时，热力图会让出空间，空间恢复后重新显示。[#12](https://github.com/XiGuaOhh/codex-prism/issues/12)
+- **内置浏览器**　开启壁纸后，网页标记层保持透明。感谢 [@Y-hia](https://github.com/Y-hia) 贡献 [#17](https://github.com/XiGuaOhh/codex-prism/pull/17)。
+- **图片预览**　预览期间暂时隐藏 Prism 悬浮入口，避免挡住关闭按钮。感谢 [@jjj-n](https://github.com/jjj-n) 贡献 [#18](https://github.com/XiGuaOhh/codex-prism/pull/18)。
+
+**升级方式**　只需界面修复时，v0.2.0 至 v0.4.2 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**。若更新 Codex 后美化消失，请下载 [Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.3/Codex-Prism-v0.4.3-Windows.zip)，解压到长期保留的目录，在包含 `package.json` 的目录运行 `npm.cmd run install:codex`。无需卸载，保留设置与图库。[Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.3/Codex-Prism-v0.4.3-Linux.tar.gz) 解压后运行 `node bin/codex-prism.mjs install`。
+
+### Windows reconnection and UI fixes
+
+- Windows can recover from a missing or stale port file after a Codex update. The fallback requires a single verified desktop endpoint for the current user and session. It leaves the original file untouched.
+- Usage stats move or collapse to avoid covering the editor. The home heatmap makes room for attachments and the send controls.
+- Browser annotations stay transparent with wallpaper enabled. Image previews keep the close button accessible. Thanks to @Y-hia and @jjj-n.
+
+**Upgrade**　Use the signed live UI update for the interface fixes on v0.2.0 through v0.4.2. Windows reconnection requires the full ZIP and `npm.cmd run install:codex`.
+
+[中文安装说明](https://github.com/XiGuaOhh/codex-prism/blob/v0.4.3/README.zh-CN.md) · [Setup](https://github.com/XiGuaOhh/codex-prism/blob/v0.4.3/README.md) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.3/SHA256SUMS.txt) · [Compare](https://github.com/XiGuaOhh/codex-prism/compare/v0.4.2...v0.4.3)
+
 ## [v0.4.2](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.2) · 2026-12-21
 
 ### 顶部菜单与输入光标修复
