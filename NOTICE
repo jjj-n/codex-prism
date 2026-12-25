@@ -12,6 +12,9 @@ Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`) adapted cleanly for
 OpenAI Codex Desktop (Windows MSIX / Electron) starting on 2026-12-14.
 
 Notice of Modification (GPL-3.0 Section 5(a)):
+  - 2026-12-25 (v0.4.6) Integrated steering message avoidance for pets and
+    streaming layout optimizations by jjj-n (#20).
+  - 2026-12-24 (v0.4.5) Aligned native Markdown text with Prism and Mist bubbles.
   - 2026-12-23 (v0.4.4) Restored conversation wallpaper, improved prompt
     contrast, aligned split-pane effects and reserved space for pets.
   - 2026-12-23 (v0.4.3) Integrated browser overlay transparency by Y-hia (#17)

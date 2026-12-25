@@ -1,5 +1,45 @@
 # 更新日志 · Changelog
 
+## [v0.4.6](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.6) · 2026-12-25
+
+### 桌宠自动避让追加指令
+
+- Codex 回复时，如果追加指令在输入框上方排队，或刚出现在当前对话底部，桌宠会移到消息上方，避免挡住最后一行。
+- 指令换行、移动或调整缩放时，桌宠会跟随调整。空间不足时暂时隐藏，空间恢复后重新出现。输入框和阅读位置保持不变。
+- 流式回复期间复用已定位的气泡，减少重复查找和布局计算。
+
+感谢 [@jjj-n](https://github.com/jjj-n) 贡献修复和回归测试，详见 [#20](https://github.com/XiGuaOhh/codex-prism/pull/20)。
+
+**更新方式**　v0.2.0 至 v0.4.5 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，按提示应用即可，无需重装。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Codex-Prism-v0.4.6-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Codex-Prism-v0.4.6-Linux.tar.gz)
+
+### Pets keep steering messages readable
+
+- Pets move above queued instructions and the latest user bubble during an active response.
+- Pets adjust as instructions wrap, move or change scale. They hide when space runs out and return when there is room, keeping the editor and scroll position stable.
+- Streaming updates reuse the current bubble to reduce repeated lookups and layout reads.
+
+Thanks to [@jjj-n](https://github.com/jjj-n) for the fix and regression tests in [#20](https://github.com/XiGuaOhh/codex-prism/pull/20).
+
+**Update**　On v0.2.0 through v0.4.5, use **Alt + Shift + P → System → Live UI updates → Check for updates**. No reinstall is needed.
+
+## [v0.4.5](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.5) · 2026-12-24
+
+### 修复自发消息正文颜色
+
+在棱镜和柔雾气泡中，部分 Markdown 正文仍沿用 Codex 原生文字颜色，导致暖炭等深色主题下出现难读的深蓝字。现在正文和使用同一文字颜色的引用会跟随气泡主题。经典气泡和原生链接样式保持不变。
+
+**更新方式**　v0.2.0 至 v0.4.4 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，按提示应用即可，无需重装。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.5/Codex-Prism-v0.4.5-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.5/Codex-Prism-v0.4.5-Linux.tar.gz)
+
+### Readable text in sent messages
+
+Some Markdown in Prism and Mist bubbles kept the native text color, leaving dark blue text on dark backgrounds. Message text and references that share its color now follow the bubble theme. Classic bubbles and native link styling are unchanged.
+
+**Update**　On v0.2.0 through v0.4.4, use **Alt + Shift + P → System → Live UI updates → Check for updates**. No reinstall is needed.
+
 ## [v0.4.4](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.4) · 2026-12-23
 
 ### 对话壁纸、文字和桌宠

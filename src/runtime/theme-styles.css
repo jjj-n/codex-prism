@@ -158,6 +158,8 @@ html[data-codex-prism-enabled="1"] #root [data-composer-surface-variant]:focus-w
 }
 .cp-prism-rim-cv { z-index:14; border-radius:inherit; pointer-events:none; }
 html:is([data-codex-prism-bubble="aura"],[data-codex-prism-bubble="prism"]) #root :is([data-user-message-bubble],.bg-user-message) {
+  /* Native Markdown reads its own token instead of inheriting the bubble color. */
+  --color-text-user-message:var(--cp-ink)!important;
   --user-message-text-color:var(--cp-ink)!important;
   color:var(--cp-ink)!important;
   background:linear-gradient(122deg,color-mix(in srgb,var(--cp-tint) 10%,transparent),transparent 78%),var(--cp-bubble)!important;

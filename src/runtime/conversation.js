@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
@@ -55,7 +56,7 @@ function mountConversation() {
   let taskTimer=0;
   const tasks = mountTaskSignals(scheduleTaskScan);
   const liveBlock = '[data-live-response-surface] :is(p,li,pre,h1,h2,h3), [data-response-update-host]';
-  const watchFor = composerSel + ', ' + titlebarSel + ', [data-user-message-bubble], [data-composer-rail], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ',' + taskKeyNode;
+  const watchFor = composerSel + ', ' + titlebarSel + ', [data-composer-rail], [data-user-message-bubble], [data-app-shell-main-surface], [data-live-response-surface], ' + taskMarkers + ',' + taskKeyNode;
   const watchWithDetails = watchFor + ',' + taskDetails;
   const removedWithDetails = taskApproval + ',' + taskDetails;
   const active = new Set();
@@ -573,7 +574,7 @@ function mountConversation() {
     }
   });
   const observe=()=>observer.observe(host, {childList:true,subtree:true,attributes:true,
-    attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','aria-label','data-composer-placement','data-stop-response','data-turn-status',
+    attributeFilter:['data-app-action-sidebar-thread-selected','data-app-shell-active-page','aria-label','data-composer-placement','data-composer-rail-placement','data-stop-response','data-turn-status',
       'data-final-response','data-turn-error','data-response-error','data-tool-kind','data-test-status','data-changed-file-count',
       'data-approval-pending','data-approval-request','data-approval-prompt','data-content-search-turn-key','data-turn-id']});
   observe();

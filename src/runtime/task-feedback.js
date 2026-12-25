@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only
  * One passive view of the current turn. No click handlers on the app's
  * controls, no reading messages, no simulated sends or approvals. */

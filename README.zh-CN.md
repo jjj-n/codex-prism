@@ -27,7 +27,7 @@
 
 ## Linux 快速安装
 
-[下载 Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Linux.tar.gz) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/SHA256SUMS.txt)
+[下载 Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Codex-Prism-v0.4.6-Linux.tar.gz) · [SHA-256](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/SHA256SUMS.txt)
 
 需要 Node.js 22+ 和使用 Codex 配置目录的 Linux 原生桌面客户端。已在 Ubuntu x86-64 上使用 ChatGPT 26.1212.42035 测试。默认检测 `/usr/lib/chatgpt` 和 `/usr/lib/codex`。其他安装位置可用 `export PRISM_CODEX_DIR=绝对路径` 指向可信的安装目录，目录下需要有桌面程序和 `resources/linux-package-metadata.json`。仅安装 Codex CLI 无法使用。
 
@@ -45,23 +45,23 @@ node bin/codex-prism.mjs status
 - 若状态为 `bare-codex-running`，请保存工作、完全退出客户端，再从 **Codex (Prism)** 重新打开。Prism 会保留当前会话。若缺少 `notify-send` 或通知发送失败，Prism 会依次尝试用 Zenity、KDialog 和 xmessage 弹窗提示。如果都未安装，可在终端运行上面的启动命令查看提示。
 - 运行 `node bin/codex-prism.mjs uninstall` 停止后台并移除入口。默认保留 `~/.codex-prism` 中的配置和壁纸，加 `--purge` 可一并删除。要关闭调试端口，请完全退出客户端，再从原入口启动。开始菜单图标修复和更新恢复仅适用于 Windows。
 
-## Windows v0.4.4 下载与升级
+## Windows v0.4.6 下载与升级
 
-[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Codex-Prism-v0.4.4-Windows.zip) · [一键跨盘修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Drive.cmd) · [一键图标修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Icon.cmd) · [SHA-256 校验值](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/SHA256SUMS.txt) · [发布说明](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.4)
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Codex-Prism-v0.4.6-Windows.zip) · [一键跨盘修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Repair-Prism-Drive.cmd) · [一键图标修复工具](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Repair-Prism-Icon.cmd) · [SHA-256 校验值](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/SHA256SUMS.txt) · [发布说明](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.6)
 
-**本次更新**　修复对话区壁纸被黑底遮挡、部分自发消息颜色过淡和桌宠挡住末条消息的问题。选「外观 → 字符波纹 → 全部」后，波纹在已有对话中也会缓慢刷新。
+**本次更新**　桌宠自动避让回复期间的追加指令，空间不足时暂时隐藏。减少流式回复期间的重复布局计算。感谢 [@jjj-n](https://github.com/XiGuaOhh/codex-prism/pull/20) 的贡献。
 
-**本地定制版**　当前基于 v0.4.4。后续升级请合并上游源码。启用官方界面包会让本地胶囊、桌宠和切换动画的定制暂时失效。
+**本地定制版**　当前基于 v0.4.6。后续升级请合并上游源码。启用官方界面包会让本地胶囊、桌宠和切换动画的定制暂时失效。
 
-**从旧版升级**　v0.2.0 至 v0.4.3 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新** 获取界面修复。本次修复均支持界面热更新。
+**从官方旧版升级到官方版**　v0.2.0 至 v0.4.5 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新** 获取界面修复。本次修复均支持界面热更新。
 
 **首次安装或完整升级**　将 Windows 包解压到长期保留的目录，在包含 `package.json` 的目录运行 `npm.cmd run install:codex`。无需先卸载，原有设置和图库会保留。使用 Git 的用户请参阅[升级步骤](./CHANGELOG.md)。
 
-**只想修复白纸图标**　下载并双击 [Repair-Prism-Icon.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Icon.cmd)，运行一次后重新打开开始菜单。已有用户无需重装、升级界面或使用管理员权限。
+**只想修复白纸图标**　下载并双击 [Repair-Prism-Icon.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Repair-Prism-Icon.cmd)，运行一次后重新打开开始菜单。已有用户无需重装、升级界面或使用管理员权限。
 
 ### 跨盘安装与快捷方式
 
-**跨盘安装**　商店版 Codex 放在其他盘，Prism 一直等待连接时，可以完整升级，或双击独立的 [Repair-Prism-Drive.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.4/Repair-Prism-Drive.cmd)。工具会通过 Prism 启动器定位安装目录。未找到时，可放到原 Prism 的 `package.json` 旁运行。支持 v0.2.0 至 v0.3.5 原版，离线核对文件后仅更新 `src/platform/win-codex-native.cs`，原件保留在同目录的 `.cs.prism-backup` 文件中。不会覆盖自定义代码、修改 Codex 或关闭正在运行的会话。使用 Git 升级前留意该文件的本地改动。
+**跨盘安装**　商店版 Codex 放在其他盘，Prism 一直等待连接时，可以完整升级，或双击独立的 [Repair-Prism-Drive.cmd](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.6/Repair-Prism-Drive.cmd)。工具会通过 Prism 启动器定位安装目录。未找到时，可放到原 Prism 的 `package.json` 旁运行。支持 v0.2.0 至 v0.3.5 原版，离线核对文件后仅更新 `src/platform/win-codex-native.cs`，原件保留在同目录的 `.cs.prism-backup` 文件中。不会覆盖自定义代码、修改 Codex 或关闭正在运行的会话。使用 Git 升级前留意该文件的本地改动。
 
 **回退**　保留旧版目录，需要时从该目录重新运行安装命令。
 
@@ -69,7 +69,7 @@ node bin/codex-prism.mjs status
 
 ### 开始菜单图标
 
-完整安装 v0.4.4 会把本机 Codex 图标保存到 `%USERPROFILE%\.codex-prism\CodexPrism.ico`。商店更新清理旧版本目录后，快捷方式仍可使用这份副本。需要刷新时，按 **Alt + Shift + P → 系统 → 开始菜单图标 → 修复图标**。
+完整安装 v0.4.6 会把本机 Codex 图标保存到 `%USERPROFILE%\.codex-prism\CodexPrism.ico`。商店更新清理旧版本目录后，快捷方式仍可使用这份副本。需要刷新时，按 **Alt + Shift + P → 系统 → 开始菜单图标 → 修复图标**。
 
 工具只处理当前用户开始菜单中的 **Codex (Prism)**，保留名称和自定义图标，不改动官方应用、桌面副本或任务栏固定项。界面回退不会撤销本地修复。
 
@@ -243,7 +243,7 @@ npm run probe
 
 ### 界面热更新
 
-v0.4.4 提供签名界面包。以下步骤适用于 Windows 和 Linux，保留现有后台。
+v0.4.6 提供签名界面包。以下步骤适用于 Windows 和 Linux，保留现有后台。
 
 1. 按 **Alt + Shift + P**，进入 **系统 → 界面热更新**。点击 **检查更新** 才会请求 [项目的正式发布版本](https://github.com/XiGuaOhh/codex-prism/releases)。启动、打开面板和空闲时都不会自动检查。
 2. 核对版本和大小，选择更新并确认。确认后，守护进程下载界面包，验证维护者签名、版本和文件列表，再在已连接的主窗口、独立对话窗口切换。无需关闭 Codex。壁纸可能短暂重新载入。请先完成壁纸导入。
