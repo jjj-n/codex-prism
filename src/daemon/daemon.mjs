@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Windows update recovery by Ghost1827 (#14). */
@@ -20,7 +21,6 @@ import {
   ALLOWED_VIDEO_MIMES,
   MAX_IMAGE_BYTES,
   MAX_VIDEO_BYTES,
-  createDefaultConfig,
 } from '../config/schema.mjs';
 import {
   appendLog,
@@ -32,7 +32,7 @@ import {
   readPreviews,
   saveWallpaperBuffer,
   updateConfigPatch,
-  writeConfig,
+  resetConfig,
   writeRuntimeState,
 } from '../config/store.mjs';
 import { discoverActiveCodexEndpoint, probeCodexPackage } from '../platform/codex-env.mjs';
@@ -272,11 +272,7 @@ export async function runDaemon({ homeDir = os.homedir() } = {}) {
     }
     if (type === 'resetConfig') {
       clearReaders();
-      const cur = readConfig(homeDir);
-      const def = createDefaultConfig();
-      // Preserve imported wallpaper reference unless user removes it explicitly
-      def.wallpaper = { ...def.wallpaper, file: cur.wallpaper.file, name: cur.wallpaper.name, mime: cur.wallpaper.mime, kind: cur.wallpaper.kind, library: cur.wallpaper.library, favorites: cur.wallpaper.favorites, recent: cur.wallpaper.recent, enabled: false };
-      const nextCfg = writeConfig(def, homeDir);
+      const nextCfg = resetConfig(homeDir);
       configRev = computeConfigRev(nextCfg);
       broadcastState(nextCfg, { forceMedia: false }).catch(() => {});
       return;

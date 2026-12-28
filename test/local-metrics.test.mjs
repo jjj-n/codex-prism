@@ -1,8 +1,9 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Local numeric snapshots. No real profile access. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createMetricsReader } from '../src/daemon/local-metrics.mjs';
@@ -34,7 +35,37 @@ async function setup(t,unsafe=false){
   return {file,read:createMetricsReader(dir)};
 }
 
-test('local metrics require explicit boolean consent and a supported mode',()=>{
+test('a fresh install enables local metrics, and manual opt-out survives reload, unrelated edits and reset',async t=>{
+  const {readConfig,updateConfigPatch,resetConfig,getPaths}=await import('../src/config/store.mjs');
+  const home=mkdtempSync(path.join(os.tmpdir(),'prism-profile-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  assert.equal(readConfig(home).localMetrics,true);
+  assert.equal(JSON.parse(readFileSync(getPaths(home).configFile,'utf8')).localMetrics,true);
+  updateConfigPatch({localMetrics:false},home);
+  assert.equal(readConfig(home).localMetrics,false);
+  updateConfigPatch({usageMode:'full',mascot:{enabled:false}},home);
+  assert.equal(readConfig(home).localMetrics,false);
+  assert.equal(resetConfig(home).localMetrics,false);
+  assert.equal(readConfig(home).localMetrics,false);
+  updateConfigPatch({localMetrics:true},home);
+  assert.equal(readConfig(home).localMetrics,true);
+  assert.equal(resetConfig(home).localMetrics,true);
+});
+
+test('old profiles without a preference and damaged profiles do not enable local reads',async t=>{
+  const {readConfig,updateConfigPatch,getPaths,ensureDataDirs}=await import('../src/config/store.mjs');
+  const home=mkdtempSync(path.join(os.tmpdir(),'prism-profile-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  ensureDataDirs(home);
+  for(const raw of ['{}','null','[]','{"localMetrics":"true"}','{"localMetrics":']){
+    writeFileSync(getPaths(home).configFile,raw);
+    assert.equal(readConfig(home).localMetrics,false);
+    updateConfigPatch({usageMode:'compact'},home);
+    assert.equal(readConfig(home).localMetrics,false);
+  }
+});
+
+test('local metrics accept only boolean preferences and a supported mode',()=>{
   for(const v of [undefined,null,'true',1,false]){
     assert.equal(normalizeConfig({localMetrics:v}).localMetrics,false);
   }

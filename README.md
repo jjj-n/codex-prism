@@ -1,3 +1,4 @@
+<!-- Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. -->
 <!-- Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. -->
 <div align="center">
 
@@ -161,7 +162,11 @@ Speed, TTFT and cache values keep their appearance across turns and retries. Eac
 - **Cache hit rate** divides cached input by all input, either for the session (default) or for the latest request.
 - **Speed** initially includes tool time and waits between usage reports. The capsule always labels latency as TTFT. The card marks estimates based on the first reply time until an official measurement arrives. Where available, final message token counts and timestamps give average reply speed, excluding samples under 500 ms or above 600 tok/s. This does not measure instantaneous server throughput.
 
-**Local metrics are off by default.** Normally Prism uses only window events and interface identifiers, keeping up to 256 conversation readings in memory. If enabled, the existing daemon uses Node's built-in SQLite to locate the active local rollout via a read-only lookup in `state_5.sqlite`. It starts with the last 4 MiB of JSONL and reads back up to 16 MiB in total if the turn start or preceding cumulative snapshot is missing. Subsequent reads process appended records. Records may contain chat text. Only numeric metrics and lookup state remain in memory. No chat text is logged, uploaded or sent to the renderer. Turning this off stops reads and releases the cache.
+**New installations of this custom build enable local metrics by default.** Existing profiles keep their preference. Turning local metrics off persists across restarts, other settings changes and appearance resets. Older profiles with no preference and unreadable profiles keep local reads off.
+
+With either setting, Prism keeps readings for up to 256 conversations in window memory. It matches background reports by host, conversation and turn before displaying them in the corresponding chat. With local metrics off, only events received by the window can supply usage counts. Missing historical reports cannot be recovered from disk.
+
+When enabled, the existing daemon uses Node's built-in SQLite to locate the active local rollout via a read-only lookup in `state_5.sqlite`. It starts with the last 4 MiB of JSONL and reads back up to 16 MiB in total if the turn start or preceding cumulative snapshot is missing. Subsequent reads process appended records. Records may contain chat text. Only numeric metrics and lookup state remain in memory. No chat text is logged, uploaded or sent to the renderer. Turning this off stops reads and releases the cache.
 
 Local metrics can replace the estimate with official TTFT after completion and recover final reply tokens, turn average speed, tool counts and turn totals. Unavailable or incompatible records and remote conversations fall back to window events. Unknown values are omitted or marked with a dash.
 

@@ -31,7 +31,7 @@
   "cacheScope": "session",
   "outputTps": true,
   "usageMode": "standard",
-  "localMetrics": false,
+  "localMetrics": true,
   "immersiveTitle": true,
   "titleStyle": "veil",
   "deepSleep": true,

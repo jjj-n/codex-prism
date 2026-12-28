@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /**
  * Codex Prism — Single-source Configuration Schema & Sanitization
  * Licensed under GPL-3.0-only (Ported from RMvdesi/obsidian-prism for OpenAI Codex Desktop)
@@ -71,7 +72,7 @@ export function createDefaultConfig() {
     cacheScope: 'session',
     outputTps: true,
     usageMode: 'standard',
-    localMetrics: false,
+    localMetrics: true,
     immersiveTitle: true,
     titleStyle: 'veil',
     deepSleep: true,
@@ -216,7 +217,7 @@ export function normalizeConfig(raw) {
     cacheScope: pickEnum(src.cacheScope,['session','request'],def.cacheScope),
     outputTps: src.outputTps !== false,
     usageMode: pickEnum(src.usageMode,['compact','standard','full'],def.usageMode),
-    localMetrics: src.localMetrics === true,
+    localMetrics: Object.hasOwn(src,'localMetrics') ? src.localMetrics === true : def.localMetrics,
     immersiveTitle: src.immersiveTitle !== false,
     titleStyle: pickEnum(src.titleStyle,['clear','mist','veil'],def.titleStyle),
     deepSleep: src.deepSleep !== false,

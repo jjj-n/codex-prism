@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /**
  * Codex Prism — Atomic Local Config & Wallpaper Storage (%USERPROFILE%\.codex-prism)
  * Licensed under GPL-3.0-only
@@ -104,9 +105,13 @@ export function readConfig(homeDir = os.homedir()) {
     assertNoSymlink(p.configFile);
     const raw = fs.readFileSync(p.configFile, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw);
-    return normalizeConfig(parsed);
+    // Only a new installation opts in by default. A legacy profile with no
+    // preference, or a damaged config, must not silently start local reads.
+    const cfg = normalizeConfig(parsed);
+    if (parsed?.localMetrics !== true) cfg.localMetrics = false;
+    return cfg;
   } catch {
-    return createDefaultConfig();
+    return { ...createDefaultConfig(), localMetrics: false };
   }
 }
 
@@ -115,6 +120,16 @@ export function writeConfig(nextConfig, homeDir = os.homedir()) {
   const normalized = normalizeConfig(nextConfig);
   atomicWriteFileSync(p.configFile, `${JSON.stringify(normalized, null, 2)}\n`);
   return normalized;
+}
+
+export function resetConfig(homeDir = os.homedir()) {
+  const cur = readConfig(homeDir);
+  const def = createDefaultConfig();
+  // Reset appearance without changing file access or removing imported media.
+  def.localMetrics = cur.localMetrics;
+  const { file, name, mime, kind, library, favorites, recent } = cur.wallpaper;
+  def.wallpaper = { ...def.wallpaper, file, name, mime, kind, library, favorites, recent, enabled: false };
+  return writeConfig(def, homeDir);
 }
 
 export function updateConfigPatch(patch, homeDir = os.homedir()) {

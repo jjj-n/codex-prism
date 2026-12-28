@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
@@ -5519,8 +5520,164 @@ test('Metrics capsule delays hover, preserves the pointer bridge, and follows Pr
   await panel.waitFor({state:'detached'});
 });
 
-test('Metrics local switch is opt-in, isolates late snapshots and leaves no local readings after disable',async t=>{
-  const page=await usageFixture(t,{hideNativeRing:true});
+test('Local metrics start enabled in the Dock and stay off after reopening a saved profile',async t=>{
+  const {tmpdir}=await import('node:os');
+  const {readConfig,updateConfigPatch,resetConfig}=await import('../src/config/store.mjs');
+  const home=fs.mkdtempSync(path.join(tmpdir(),'prism-dock-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const open=async()=>{
+    const page=await usageFixture(t,{...readConfig(home),language:'zh-CN',motionLevel:'off',mascot:{enabled:false}});
+    page.setDefaultTimeout(5000);
+    await page.evaluate(()=>{
+      window.patches=[];
+      window.__codexPrismHostCall=raw=>{
+        const msg=JSON.parse(raw);
+        if(msg.type==='patchConfig')patches.push(msg.patch);
+      };
+    });
+    await page.keyboard.press('Alt+Shift+p');
+    await page.locator('[data-tab=appearance]').click();
+    return {page,toggle:page.getByRole('switch',{name:'本地增强统计',exact:true})};
+  };
+  const first=await open();
+  assert.equal(await first.toggle.getAttribute('aria-checked'),'true');
+  await first.toggle.click();
+  await first.page.waitForFunction(()=>patches.some(p=>p.localMetrics===false));
+  const patch=await first.page.evaluate(()=>patches.find(p=>p.localMetrics===false));
+  updateConfigPatch(patch,home);
+  await first.page.close();
+  updateConfigPatch({usageMode:'full'},home);
+  resetConfig(home);
+  const second=await open();
+  assert.equal(await second.toggle.getAttribute('aria-checked'),'false');
+});
+
+// Only synthetic host events. All background tests explicitly disable file reads.
+async function backgroundMetricsFixture(t){
+  const page=await usageFixture(t,{localMetrics:false,contextCapsule:false,hideNativeRing:true,deepSleep:true});
+  page.setDefaultTimeout(5000);
+  await page.evaluate(()=>{
+    const ids=[1,2,3,4,5].map(n=>String(n).repeat(8)+'-1111-4111-8111-111111111111');
+    const row=document.querySelector('aside div');
+    const node=document.createElement('article');
+    document.querySelector('main').prepend(node);
+    window.selectChat=(i,turn=i+2)=>{
+      row.dataset.appActionSidebarThreadId='local:'+ids[i];
+      node.dataset.contentSearchTurnKey=ids[turn];
+    };
+    window.requests=0;
+    window.__codexPrismHostCall=raw=>{if(JSON.parse(raw).type==='metricsSnapshot')requests++};
+    window.pushReport=(i,cached,total,extra={})=>report({id:ids[i],key:ids[i+2],cached,total,contextWindow:8000,lastTotal:2000,...extra});
+    window.beginChat=(i,turn=i+2)=>report({id:ids[i],key:ids[turn],method:'turn/started'});
+    window.hideWindow=hidden=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    window.now=1000;
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>window.now});
+    selectChat(0);pushReport(0,760,100);
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("76%")');
+  return page;
+}
+
+test('Background usage survives interleaved chats with no local reads or leakage into the foreground',async t=>{
+  const page=await backgroundMetricsFixture(t);
+  const visible=()=>page.locator('.cp-usage b').allTextContents();
+  await page.evaluate(()=>{
+    pushReport(1,700,200);
+    window.now+=500;pushReport(0,760,125);
+    window.now+=500;pushReport(1,890,262);
+    pushReport(1,999,300,{source:false});
+    pushReport(1,998,300,{origin:'https://example.invalid'});
+    pushReport(1,997,300,{hostId:'remote'});
+  });
+  await page.waitForSelector('.cp-usage-speed b:text-is("50.0")');
+  assert.deepEqual(await visible(),['76%','50.0']);
+  await page.evaluate(()=>selectChat(1));
+  await page.waitForSelector('.cp-usage-cache b:text-is("89%")');
+  assert.deepEqual(await visible(),['89%','62.0']);
+  await page.evaluate(()=>selectChat(0));
+  await page.waitForSelector('.cp-usage-cache b:text-is("76%")');
+  assert.deepEqual(await visible(),['76%','50.0']);
+  await page.evaluate(()=>selectChat(1,4));
+  await page.waitForSelector('.cp-usage-cache',{state:'hidden'});
+  assert.equal(await page.evaluate(()=>requests),0);
+});
+
+test('Background usage stays numeric through deep sleep and resumes without replaying old reports',async t=>{
+  const page=await backgroundMetricsFixture(t);
+  await page.evaluate(()=>hideWindow(true));
+  await page.waitForSelector('.cp-usage',{state:'detached'});
+  await page.evaluate(()=>{
+    pushReport(1,710,100);
+    window.now+=1000;pushReport(1,820,150);
+    pushReport(1,910,180,{key:'short-key'});
+  });
+  assert.equal(await page.locator('.cp-usage').count(),0);
+  await page.evaluate(()=>{selectChat(1);hideWindow(false)});
+  await page.waitForSelector('.cp-usage-cache b:text-is("82%")');
+  assert.equal(await page.locator('.cp-usage-speed b').textContent(),'50.0');
+  assert.equal(await page.evaluate(()=>requests),0);
+});
+
+test('Background usage can advance to a newer cumulative report after a missed turn start',async t=>{
+  const page=await backgroundMetricsFixture(t);
+  await page.evaluate(()=>{
+    pushReport(1,710,100);
+    const next={key:'55555555-1111-4111-8111-111111111111'};
+    window.now+=500;pushReport(1,800,180,next);
+    window.now+=500;pushReport(1,830,215,next);
+    pushReport(1,715,105);
+    selectChat(1,4);
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("83%")');
+  assert.equal(await page.locator('.cp-usage-speed b').textContent(),'70.0');
+  await page.evaluate(()=>pushReport(1,990,250,{key:'55555555-1111-4111-8111-111111111111',hostId:'remote'}));
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.cp-usage-cache b').textContent(),'83%');
+  assert.equal(await page.evaluate(()=>requests),0);
+});
+
+test('Side chat restores background usage received while the pane was closed',async t=>{
+  const page=await twoChatPanes(t,false);
+  await page.waitForSelector('[data-side=R] .cp-usage',{state:'attached'});
+  await page.evaluate(()=>{
+    window.right=document.querySelector('[data-side=R]');
+    right.remove();
+    choose('L');
+    emitReport(0);
+  });
+  await page.waitForSelector('[data-side=L] .cp-usage-cache b:text-is("60%")');
+  await page.waitForFunction(()=>!right.querySelector('.cp-usage'));
+  await page.evaluate(()=>{
+    emitReport(1);
+    document.querySelector('[data-side=L]').after(right);
+    choose('R');
+  });
+  await page.waitForSelector('[data-side=R] .cp-usage-cache b:text-is("88%")');
+  assert.deepEqual(await page.locator('section .cp-usage-cache b').allTextContents(),['60%','88%']);
+  assert.deepEqual(await page.evaluate(()=>calls),[]);
+});
+
+test('A late background report cannot replace an active turn or an already newer report',async t=>{
+  const page=await backgroundMetricsFixture(t);
+  await page.evaluate(()=>{
+    pushReport(0,940,400,{key:'55555555-1111-4111-8111-111111111111'});
+    pushReport(1,720,100);
+    window.now+=1000;pushReport(1,880,170);
+    pushReport(1,720,100);
+  });
+  assert.equal(await page.locator('.cp-usage-cache b').textContent(),'76%');
+  await page.evaluate(()=>selectChat(1));
+  await page.waitForSelector('.cp-usage-cache b:text-is("88%")');
+  assert.equal(await page.locator('.cp-usage-speed b').textContent(),'70.0');
+  await page.evaluate(()=>selectChat(0));
+  await page.waitForSelector('.cp-usage-cache b:text-is("76%")');
+});
+
+test('Metrics local switch isolates late snapshots and leaves no local readings after disable',async t=>{
+  const page=await usageFixture(t,{hideNativeRing:true,localMetrics:false});
   page.setDefaultTimeout(4000);
   const id='11111111-1111-4111-8111-111111111111',turn='22222222-2222-4222-8222-222222222222';
   await page.evaluate(({id,turn})=>{

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
 /* Codex Prism Dock · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Only trusted paths go into SVG. Filenames and labels are always text nodes. */
@@ -224,7 +225,7 @@ function appearanceView(ui) {
         config.cacheScope,cacheScope=>patchConfig({cacheScope}),'wide'),
       usageToggle('outputTps',text('输出速度 · TPS','Output speed · TPS'),text('默认按用量更新间隔计算速度，含等待时间。缺少官方 TTFT 时按首条回复的开始时间估算。','Speed between usage reports includes waits. Until official TTFT is available, the first reply time provides an estimate.')),
       usageToggle('localMetrics',text('本地增强统计','Local metrics'),text('仅本机。关闭后停止读取会话文件。','Local only. Turning this off stops reading session files.')),
-      note(text('默认关闭。开启后读取当前会话的本地索引与记录，补充官方 TTFT、回复生成速度和本轮用量。仅保留统计数据，不上传。','Off by default. Reads the active local session index and records for TTFT, reply speed and turn totals. Only metrics are retained. Nothing is uploaded.')),
+      note(text('新安装默认开启。读取当前会话的本地索引与记录，补充官方 TTFT、回复速度和本轮用量。仅保留统计数据，不上传。手动关闭后保持关闭。','On for new installs. Reads local session records for TTFT, reply speed and turn totals. Only metrics are retained. Nothing is uploaded. Turning this off keeps it off.')),
       note(text('悬停胶囊或用 Tab 聚焦查看详情，按 Esc 收起。','Hover or focus the capsule for details. Press Esc to close.'))),
     calendarSettings(ui),
     card(line(el('span','tint-label',autoLabel,tintStrip),

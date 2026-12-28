@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
@@ -106,14 +107,18 @@ function localUsageBridge(schedule,previewState){
   return {read,refresh,release};
 }
 let dismissUsageDetails;
-function mountUsageCapsule(schedule) {
+function mountUsageCapsule(schedule,windowStats,primary) {
   let box, bar, fields, anchor, listener=false, flags='', sample=null;
   let normalWidth=0;
   let view=null, displayed=null;
   let localEnabled=false;
   // Keep numeric readings in this window only. A UUID on the active page
   // can identify a detached chat even when it has no selected sidebar row.
-  const history=new Map(), previews=new Map(), timings=new Map();
+  // The primary receiver survives unmounts and deep sleep. A newly opened
+  // side pane starts with the window's numeric samples, never its DOM or local data.
+  const samples=map=>primary?map:new Map(Array.from(map,([k,v])=>[k,{...v}]));
+  const history=samples(windowStats.history), previews=new Map(), timings=samples(windowStats.timings);
+  if(primary)listen(win,'message',onUsage);
   function remember(map,thread,reading){
     map.delete(thread);
     map.set(thread,reading);
@@ -195,7 +200,11 @@ function mountUsageCapsule(schedule) {
   }
   function accepts(v,thread,turn){
     if(!v)return false;
-    if(v.side && v.thread && v.thread!==thread)return false;
+    if(v.thread && v.thread!==thread){
+      // The sidebar can lag a local turn change. It cannot authorize a
+      // report from a different host for the same conversation.
+      if(v.side || v.thread.split(':',1)[0]!==thread.split(':',1)[0])return false;
+    }
     if(!v.key)return v.thread===thread;
     return v.key===turn && (v.uuid || !v.thread || v.thread===thread);
   }
@@ -601,11 +610,13 @@ function mountUsageCapsule(schedule) {
     const msg=event.data;
     if(msg?.type!=='mcp-notification' || !['thread/tokenUsage/updated','turn/started','item/agentMessage/delta',
        'item/started','item/completed','turn/completed'].includes(msg.method))return;
-    if(event.source!==win || event.origin!==win.location.origin || doc.hidden ||
-       !box?.isConnected || disposed || !config.enabled)return;
+    if(event.source!==win || event.origin!==win.location.origin || disposed || !config.enabled ||
+       !(config.cacheHitRate || config.outputTps || config.contextCapsule))return;
+    const mounted=listener && !doc.hidden && box?.isConnected;
     const {threadId:id,turnId,turn,tokenUsage}=msg.params||{};
     const key=turnId || turn?.id;
     if(![id,key].every(s=>typeof s==='string' && /^[\w-]{1,100}$/.test(s)))return;
+    if(!mounted && !taskUUID(key))return;
     const thread=taskThread(msg.hostId,id);
     const saved=history.get(thread);
     if(msg.method==='turn/completed'){
@@ -617,7 +628,7 @@ function mountUsageCapsule(schedule) {
       }
       if(saved?.turn===key)saved.duration=usageCount(turn?.durationMs);
       if(sample?.turn===key && sample.thread===thread)sample.duration=usageCount(turn?.durationMs);
-      if(accepts(view||locate(),thread,key)){bridge.refresh(true);schedule();}
+      if(mounted && accepts(view||locate(),thread,key)){bridge.refresh(true);schedule();}
       return;
     }
     if(msg.method==='item/completed'){
@@ -626,7 +637,7 @@ function mountUsageCapsule(schedule) {
       if(clock?.key===key && item?.type==='agentMessage' && item.phase==='final_answer' && clock.item===item.id){
         clock.messageMs=usageCount(completedAtMs-clock.messageStart);
         clock.messageTokens=usageCount(contentTokenCount);
-        schedule();
+        if(mounted)schedule();
       }
       return;
     }
@@ -643,7 +654,7 @@ function mountUsageCapsule(schedule) {
       if(clock.ms!=null)return;
       const at=started && Number.isFinite(stamp) ? stamp-performance.timeOrigin : performance.now();
       clock.ms=Math.max(0,at-clock.start);
-      schedule();
+      if(mounted)schedule();
       return;
     }
     if(msg.method==='turn/started'){
@@ -652,7 +663,7 @@ function mountUsageCapsule(schedule) {
         const stamp=turn?.startedAtMs;
         const start=Number.isFinite(stamp) && stamp>0 ? stamp-performance.timeOrigin : performance.now();
         keepTiming(thread,{key,start,ms:null});
-        schedule();
+        if(mounted)schedule();
       }
       // A start can precede React committing the new turn. Do not move the
       // timing baseline, or show another thread's readings, on this hint.
@@ -667,25 +678,41 @@ function mountUsageCapsule(schedule) {
       }
       return;
     }
-    const before=view, v=locate();
-    if(!accepts(v,thread,key)){
-      if(before?.node!==v?.node || before?.key!==v?.key || before?.thread!==v?.thread)schedule();
-      return;
-    }
+    const before=view,v=mounted?locate():null;
+    const visible=accepts(v,thread,key);
+    const verified=visible?v.uuid:taskUUID(key);
     // The host supplies an inclusive cumulative total. Never add snapshots
     // or average percentages across requests of different sizes.
     const totals=usageNumbers(tokenUsage?.total), recent=usageNumbers(tokenUsage?.last);
+    const same=verified && saved?.turn===key?saved:null;
+    if(!visible){
+      if(mounted && (before?.node!==v?.node || before?.key!==v?.key || before?.thread!==v?.thread))schedule();
+      // Only an exact turn can supply deferred readings. Ignore delayed reports
+      // for past turns and partial counters which would roll a sample back.
+      if(!verified || !totals || (totals.output==null && totals.input==null && totals.total==null))return;
+      if(saved?.nextTurn && saved.nextTurn!==saved.turn && saved.nextTurn!==key)return;
+      if((totals.output!=null && totals.output<same?.totals?.output) ||
+         (totals.total!=null && totals.total<same?.totals?.total))return;
+      if(saved && !same && saved.nextTurn!==key){
+        if(v?.thread===thread)return;
+        // A missed turn/started can be recovered only if the session
+        // cumulative count advanced. Never reuse the older turn's speed.
+        const metric=totals.total!=null && saved.totals?.total!=null?'total':'output';
+        const last=saved.totals?.[metric];
+        if(timings.get(thread)?.key!==key && !(last!=null && totals[metric]>last))return;
+      }
+    }
     const preview=previews.get(thread)?.previous;
     const priorTotal=(saved?.nextTurn===key && saved.turn!==key?saved.totals?.total:null) ??
       (preview?.nextTurn===key?preview.current.totals?.total:null) ??
       (displayed?.thread===thread && displayed.turn===key?displayed.previous?.session?.total:null);
-    if(v.uuid && priorTotal>0 && priorTotal===totals?.total){
+    if(verified && priorTotal>0 && priorTotal===totals?.total){
       // A retry may echo last.outputTokens from the preceding turn.
-      bridge.refresh();
+      if(visible)bridge.refresh();
       return;
     }
     const session=cacheData(tokenUsage?.total), request=cacheData(tokenUsage?.last);
-    const total=tokenUsage?.total?.outputTokens;
+    const total=totals?.output;
     const count=v=>Number.isSafeInteger(v) && v>=0;
     // The native context ring may be turned off; derive the same percentage
     // from the latest request's token usage and the reported context window.
@@ -696,12 +723,13 @@ function mountUsageCapsule(schedule) {
       count(last?.inputTokens) && count(last?.outputTokens) ? last.inputTokens+last.outputTokens : null;
     if(count(capacity) && capacity>0 && count(used))context=Math.min(100,used/capacity*100);
     let at=performance.now();
-    const prev=sample?.turn===key && sample.thread===thread && sample.page===v.page && sample.node===v.node ? sample : null;
+    const prev=visible && sample?.turn===key && sample.thread===thread &&
+      sample.page===v.page && sample.node===v.node ? sample : same;
     let speed=null;
     if(config.outputTps && count(total) && count(prev?.total)){
       const elapsed=at-prev.at;
       // A cache-only update must not restart the output timer.
-      if(total===prev.total){at=prev.at;if(v.uuid)speed=prev.speed;}
+      if(total===prev.total){at=prev.at;if(verified)speed=prev.speed;}
       // Bursts during reconnect are not meaningful timing samples.
       if(total>prev.total && elapsed>=250)speed=(total-prev.total)*1000/elapsed;
     }
@@ -713,24 +741,24 @@ function mountUsageCapsule(schedule) {
       speed=last.outputTokens*1000/(at-timer.start);
     }
     if(timer?.key===key && last?.outputTokens>0)timer.reported=true;
-    // Only an exact, visible UUID permits borrowing earlier readings.
-    // An ambiguous row/short ID can supply fresh counters but no history.
-    const prior=v.uuid?saved:null;
+    // Short IDs can supply fresh counters only for the visible composer.
+    const prior=verified?saved:null;
     // A known first request establishes zero for the *entire* first turn.
     // Otherwise require the observed transition from the preceding turn.
     const baseline=prior?.turn===key ? prior.base : prior?.nextTurn===key?prior.totals:null;
     const base=baseline??(totals?.total>0 && totals.total===recent?.total ?
       {input:0,cached:0,output:0,reasoning:0,total:0,written:0}:null);
     const round=usageDifference(totals,base);
-    const same=prior?.turn===key?prior:null;
     const data={thread,turn:key,totals,base,last:recent,round,capacity:usageCount(capacity),
       session:keepCache(session,same?.session),
       request:keepCache(request,same?.request),speed:speed??same?.speed??null,
-      context:v.uuid ? context??same?.context??null : null};
-    if(v.uuid || (!taskUUID(saved?.turn) && (session?.rate!=null || request?.rate!=null || speed!=null))){
+      context:verified ? context??same?.context??null : null,
+      total:config.outputTps?total:null,at};
+    if(verified || (!taskUUID(saved?.turn) && (session?.rate!=null || request?.rate!=null || speed!=null))){
       remember(history,thread,data);
     }
-    sample={...data,page:v.page,node:v.node,total:config.outputTps?total:null,at};
+    if(!visible)return;
+    sample={...data,page:v.page,node:v.node};
     bridge.refresh();
     schedule();
   }
@@ -746,12 +774,12 @@ function mountUsageCapsule(schedule) {
     else invalidate();
   }
   function release(){
-    if(listener)win.removeEventListener('message',onUsage);
+    if(listener && !primary)win.removeEventListener('message',onUsage);
     win.removeEventListener('keydown',trackTab,true);
     tabAt=0;
     doc.removeEventListener('visibilitychange',visibility);
     listener=false;
-    if(disposed || !config.enabled){history.clear();previews.clear();}
+    if(disposed || !config.enabled){history.clear();previews.clear();timings.clear();}
     reset();unmount();box=null;flags='';
   }
   function apply(next){
@@ -776,11 +804,11 @@ function mountUsageCapsule(schedule) {
     if(needed!==listener){
       listener=needed;
       if(needed){
-        win.addEventListener('message',onUsage);
+        if(!primary)win.addEventListener('message',onUsage);
         win.addEventListener('keydown',trackTab,true);
         doc.addEventListener('visibilitychange',visibility);
       }else{
-        win.removeEventListener('message',onUsage);
+        if(!primary)win.removeEventListener('message',onUsage);
         win.removeEventListener('keydown',trackTab,true);
         doc.removeEventListener('visibilitychange',visibility);
         reset();
@@ -1043,7 +1071,8 @@ function mountUsageCapsule(schedule) {
 // Keep both control sets mounted when focus moves. The active composer
 // alone owns the mascot, glow and task feedback.
 function mountComposerGroup(onPicker){
-  const primary=mountComposerControls(onPicker);
+  const windowStats={history:new Map(),timings:new Map()};
+  const primary=mountComposerControls(onPicker,windowStats,true);
   let side,mainBox,sideBox;
   function apply(visible,active,running){
     const target=isSide=>visible.find(b=>b===active && !!b.closest(sideChatPane)===isSide) ||
@@ -1053,7 +1082,7 @@ function mountComposerGroup(onPicker){
     const busy=box=>box===active?running:!!box?.querySelector(stopControl);
     primary.apply(mainBox,busy(mainBox));
     if(sideBox){
-      side??=mountComposerControls(onPicker);
+      side??=mountComposerControls(onPicker,windowStats,false);
       side.apply(sideBox,busy(sideBox));
     }else if(side){
       side.destroy();side=null;
@@ -1070,8 +1099,8 @@ function mountComposerGroup(onPicker){
     scrollHold(value){primary.scrollHold(value);side?.scrollHold(value);}
   };
 }
-function mountComposerControls(onPicker) {
-  const usageBar=mountUsageCapsule(schedule);
+function mountComposerControls(onPicker,windowStats,primary) {
+  const usageBar=mountUsageCapsule(schedule,windowStats,primary);
   let expanded=false, held=false, pending=false, running=false;
   let box, meter, tip, strip, frame=0, railDirty=false;
   const traySel='[data-composer-attachments]';
