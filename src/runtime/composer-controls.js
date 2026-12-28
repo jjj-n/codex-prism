@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
@@ -293,14 +294,126 @@ function mountUsageCapsule(schedule) {
     panel.style.left=Math.max(start,Math.min(r.left+(r.width-w)/2,end-w))/zoom+'px';
     panel.style.top=Math.max(gap,Math.min(above?top-h-gap:r.bottom+gap,innerHeight-h-gap))/zoom+'px';
   }
+  const write=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
+  const visible=(node,show)=>setAttr(node,'hidden',show?null:'');
+  const previous=(node,old)=>setAttr(node,'data-cp-previous',old?'1':null);
+  const fillTo=(node,pct)=>{
+    const width=Math.max(0,Math.min(100,pct))+'%';
+    if(node.style.width!==width)node.style.width=width;
+  };
+  function outputSplit(compact){
+    const label=el('span'),think=el('b'),rest=el('b'),fill=el('i','cp-split-fill');
+    const row=el('div','cp-output-split',label,el('div','cp-split-values',think,
+      el('span','cp-split-track',fill),rest));
+    return {row,update({round,last},prior){
+      // Never divide a request's reasoning count by the turn's output.
+      const data=round?.reasoning!=null?round:last;
+      const valid=data?.reasoning!=null && data.output>0 && data.reasoning<=data.output;
+      visible(row,valid);
+      if(!valid)return;
+      const ratio=100*data.reasoning/data.output, pct=Math.round(ratio);
+      const other=data.output-data.reasoning;
+      previous(row,prior);
+      write(label,data!==round?text('最近比例','Last request'):
+        prior?text('上次比例','Prior split'):text('输出比例','Output split'));
+      write(think,text('思考链 ','Think ')+(compact?pct+'%':usageNumber(data.reasoning)+' ('+format(ratio)+')'));
+      write(rest,text('正文/工具 ','Text/tools ')+(compact?(100-pct)+'%':usageNumber(other)+' ('+format(100-ratio)+')'));
+      fillTo(fill,ratio);
+    }};
+  }
+
+  // Keep the same nodes throughout a hover. Refresh only values whose scope
+  // can be verified, including when a new turn still has prior readings.
+  function compactDetails(panel,split){
+    const heading=el('strong'),meta=el('span'),head=el('div','cp-cache-heading',heading,meta);
+    const body=el('div','cp-metric-body');
+    const line=()=>{
+      const key=el('span'),value=el('strong'),row=el('div','cp-metric-line',key,value);
+      body.append(row);
+      return (label,content,old)=>{
+        visible(row,!!content);
+        previous(row,old);
+        write(key,label);write(value,content);
+      };
+    };
+    const speed=line(),latency=line();
+    const net=el('strong'),badge=el('b','cp-cache-badge'),netLabel=el('span');
+    const input=el('div','cp-metric-line cp-net-input',netLabel,el('div','cp-net-values',net,badge));
+    const count=el('span'),summary=el('div','cp-cache-heading cp-summary-heading',
+      el('strong','',text('会话总计','Session total')),count);
+    const fill=el('i'),volume=el('b'),gauge=el('div','cp-summary-gauge',el('span','cp-cache-track',fill),volume);
+    const hit=el('b'),average=el('div','cp-summary-cache',el('span'),hit);
+    const footer=el('div','cp-summary-footer',gauge,average);
+    body.append(input,split.row);
+    panel.append(head,body,summary,footer);
+    const tint=(node,rate)=>setAttr(node,'data-hit',rate>=95?'good':rate>=90?'fair':rate>=50?'low':'bad');
+    return (u,m)=>{
+      const {round,totals,duration,tools,messageMs}=u;
+      const {rate,stream,stale,official,ms,priorSummary:prior,request,session,percent,capacity,tokens,estimated}=m;
+      const info=[];
+      if(u.sessionTurns>0)info.push(text('第'+u.sessionTurns+'轮','Turn '+u.sessionTurns));
+      if(tools!=null)info.push(text('工具 '+tools+' 次',tools+' tools'));
+      if(duration!=null)info.push(text('共耗时 ','Total ')+(duration/1000).toFixed(duration<10000?1:0)+'s');
+      write(heading,prior?text('上一轮次','Previous turn'):text('当前轮次','Current turn'));
+      write(meta,info.join('  '));
+      const speeds=[],times=[];
+      if(config.outputTps){
+        const avg=duration>0 && round?.output!=null && prior===stale.speed?round.output*1000/duration:null;
+        if(stream)speeds.push(text('回复 ','Reply ')+stream.toFixed(1)+' tok/s');
+        else if(rate!=null && rate!==avg)speeds.push(text('区间 ','Interval ')+rate.toFixed(1)+' tok/s');
+        if(avg!=null)speeds.push(text('整轮 ','Turn ')+avg.toFixed(1)+' tok/s');
+        if(ms!=null)times.push((official?'TTFT ':text('TTFT 估算 ','Est. TTFT '))+usageTime(ms));
+        if(messageMs>0 && prior===stale.ttft)times.push(text('回复 ','Reply ')+usageTime(messageMs));
+      }
+      speed(stale.speed?text('上次速度','Last speed'):text('生成速度','Speed'),speeds.join(' | '),stale.speed);
+      latency(stale.ttft?text('上次耗时','Last latency'):text('响应耗时','Latency'),times.join(' | '),stale.ttft);
+      const known=round?.input!=null && round.cached!=null && round.input>=round.cached;
+      const cached=request?.rate!=null;
+      visible(input,known || cached);
+      visible(net,known);visible(badge,cached);
+      write(netLabel,known?(prior?text('上次净增','Prior input'):text('本轮净增','Net input')):text('最近请求','Last request'));
+      if(known)write(net,'+'+usageShort(round.input-round.cached));
+      if(cached){
+        previous(badge,stale.request);
+        write(badge,(stale.request?text('上次缓存 ','Prior cache '):text('缓存率 ','Cache '))+request.rate.toFixed(1)+'%');
+        tint(badge,request.rate);
+      }
+      const hasContext=percent!=null || capacity>0, hasAverage=session?.rate!=null;
+      visible(head,!!(info.length || speeds.length || times.length || known || cached || !split.row.hidden));
+      visible(body,!!(speeds.length || times.length || known || cached || !split.row.hidden));
+      visible(summary,totals?.total!=null || hasContext || hasAverage);
+      const counts=u.sessionTurns>0 && u.sessionReports>0;
+      write(count,counts?text(u.sessionTurns+' 轮 / '+u.sessionReports+' 次用量报告',
+        u.sessionTurns+' turns / '+u.sessionReports+' reports'):totals?.total!=null?usageShort(totals.total)+' tok':'');
+      visible(footer,hasContext || hasAverage);visible(gauge,hasContext);visible(average,hasAverage);
+      if(hasContext){
+        previous(gauge,stale.context);
+        const amount=capacity>0?(tokens!=null?(estimated?'≈':'')+usageShort(tokens)+'/':'')+usageShort(capacity):'';
+        write(volume,amount+(percent==null?'':amount?' ('+Math.round(percent)+'%)':format(percent)));
+        fillTo(fill,percent??0);
+        visible(fill.parentNode,percent!=null);
+      }
+      if(hasAverage){
+        previous(average,stale.session);
+        write(average.firstChild,stale.session?text('上次平均缓存','Prior avg. cache'):text('全轮次平均缓存','Avg. cache'));
+        write(hit,session.rate.toFixed(1)+'%');tint(hit,session.rate);
+      }
+    };
+  }
   function updateDetails(){
     if(!details)return;
     const {panel,rows,body}=details;
     const {percent,band,rate,stream,official,ms,local,current,stale,waiting,priorSummary}=metrics;
     const u=current||{},last=u.last,round=u.round,total=u.totals;
-    const compact=config.usageMode==='compact';
+    setAttr(panel,'data-cp-band',band);
+    details.split.update(u,priorSummary);
+    if(details.compact){
+      details.compact(u,metrics);
+      positionDetails();
+      return;
+    }
     const rowsText=[];
-    const add=(label,value,progress,previous=priorSummary)=>rowsText.push([label,value,progress,previous]);
+    const add=(label,value,previous=priorSummary)=>rowsText.push([label,value,previous]);
     if(config.outputTps){
       const avg=(!priorSummary || stale.speed) && u.duration>0 && round?.output!=null?round.output*1000/u.duration:null;
       const latency=official || ms==null?'TTFT':text('TTFT 估算','TTFT estimate');
@@ -308,13 +421,13 @@ function mountUsageCapsule(schedule) {
       if(stream)speeds.push(text('回复 ','Reply ')+stream.toFixed(2));
       else if(rate!=null && rate!==avg)speeds.push(text('区间 ','Interval ')+rate.toFixed(2));
       if(avg!=null)speeds.push(text('整轮 ','Turn ')+avg.toFixed(2));
-      add(stale.speed?text('上次速度','Last speed'):text('生成速度','Speed'),speeds.length?speeds.join(' · ')+' tok/s':'—',null,stale.speed);
+      add(stale.speed?text('上次速度','Last speed'):text('生成速度','Speed'),speeds.length?speeds.join(' · ')+' tok/s':'—',stale.speed);
       add(stale.ttft?text('上次耗时','Last latency'):text('响应耗时','Latency'),latency+' '+usageTime(ms)+
-        (u.messageMs>0 && priorSummary===stale.ttft?text(' · 回复 ',' · Reply ')+usageTime(u.messageMs):''),null,stale.ttft);
+        (u.messageMs>0 && priorSummary===stale.ttft?text(' · 回复 ',' · Reply ')+usageTime(u.messageMs):''),stale.ttft);
     }
     const info=[];
     if(u.duration!=null)info.push(usageTime(u.duration));
-    if(!compact && config.outputTps && u.messageTokens!=null)
+    if(config.outputTps && u.messageTokens!=null)
       info.push(text('回复 ','Reply ')+usageNumber(u.messageTokens)+' tok');
     if(u.tools!=null)info.push(text('工具 ','Tools ')+u.tools);
     if(config.usageMode==='full' && u.reports)info.push(text('用量报告 ','Reports ')+u.reports);
@@ -331,22 +444,15 @@ function mountUsageCapsule(schedule) {
     // Compare the actual counters shown in the two rows, never rounded labels.
     const duplicate=round?.input!=null && round.output!=null &&
       last?.input===round.input && last.output===round.output;
-    if(last && !duplicate && (!compact || round?.output==null))add(text('最近请求','Latest request'),io(last));
+    if(last && !duplicate)add(text('最近请求','Latest request'),io(last));
     if(config.usageMode==='full' && last?.written>0)add(text('最近缓存写入','Cache written'),usageNumber(last.written));
-    const split=round?.reasoning!=null?round:last;
-    if(split?.reasoning!=null && split.output>0 && split.output>=split.reasoning){
-      const ratio=split.reasoning*100/split.output;
-      add(split===round?turnLabel('推理','Turn reasoning','Previous reasoning'):text('最近推理','Latest reasoning'),
-        usageNumber(split.reasoning)+' ('+format(ratio)+')  ·  '+text('其他 ','Other ')+usageNumber(split.output-split.reasoning),ratio);
-    }
     if(total){
-      if(!compact || total.total==null)add(text('会话用量','Session'),io(total));
+      add(text('会话用量','Session'),io(total));
       if(total.total!=null)add(text('会话总计','Total tokens'),usageNumber(total.total)+' tok'+
         (total.reasoning==null?'':text(' · 推理 ',' · Reasoning ')+usageNumber(total.reasoning)));
     }
     // Stable nodes keep the panel and its progress tracks in place while streaming.
-    const write=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
-    rowsText.forEach(([label,value,pct,previous],i)=>{
+    rowsText.forEach(([label,value,previous],i)=>{
       let line=body.children[i];
       if(!line){
         line=el('div','cp-metric-line',el('span'),el('strong'));
@@ -355,16 +461,11 @@ function mountUsageCapsule(schedule) {
       write(line.children[0],label);
       write(line.children[1],value);
       setAttr(line,'data-cp-previous',previous?'1':null);
-      if(pct!=null){
-        if(!line.children[2])line.append(el('span','cp-cache-track',el('i')));
-        line.children[2].firstChild.style.width=pct+'%';
-      }else line.children[2]?.remove();
     });
     while(body.childElementCount>rowsText.length)body.lastChild.remove();
     const source=local?text('本地增强','Local metrics'):
       config.localMetrics?text('窗口统计 · 本地数据暂缺','Window · local data unavailable'):text('窗口统计','Window metrics');
     write(details.source,waiting?text('含上次读数','Includes prior readings'):source);
-    setAttr(panel,'data-cp-band',band);
     for(const [scope,row] of Object.entries(rows)){
       const data=metrics[scope];
       setAttr(row.item,'data-cp-previous',stale[scope]?'1':null);
@@ -406,27 +507,33 @@ function mountUsageCapsule(schedule) {
       dismissUsageDetails?.();
       dismissUsageDetails=closeDetails;
       bridge.refresh();
-      const source=el('span'),body=el('div','cp-metric-body');
-      const panel=el('div','cp-cache-details',el('div','cp-cache-heading',
-        el('strong','',text('对话用量','Conversation usage')),source),body);
+      const panel=el('div','cp-cache-details');
       panel.id='codex-prism-cache-details';
       panel.setAttribute('role','tooltip');
-      const rows={};
-      if(config.cacheHitRate){
-        panel.append(el('div','cp-cache-heading cp-cache-section',el('strong','',text('缓存命中率','Cache hit rate')),
-          el('span','',text('已缓存 / 总输入 · token','Cached / input · tokens'))));
-        for(const [scope,label] of [['session',text('会话累计','Session')],['request',text('本次请求','Latest request')]]){
-          const value=el('strong'), tokens=el('span','cp-cache-tokens'), fill=el('i');
-          const item=el('div','cp-cache-line',el('span','',label),value,tokens,el('span','cp-cache-track',fill));
-          rows[scope]={item,value,tokens,fill};
-          panel.append(item);
+      panel.dataset.mode=config.usageMode;
+      const compact=config.usageMode==='compact',split=outputSplit(compact);
+      if(compact){
+        details={trigger,panel,split,compact:compactDetails(panel,split)};
+      }else{
+        const source=el('span'),body=el('div','cp-metric-body');
+        panel.append(el('div','cp-cache-heading',el('strong','',text('对话用量','Conversation usage')),source),body,split.row);
+        const rows={};
+        if(config.cacheHitRate){
+          panel.append(el('div','cp-cache-heading cp-cache-section',el('strong','',text('缓存命中率','Cache hit rate')),
+            el('span','',text('已缓存 / 总输入 · token','Cached / input · tokens'))));
+          for(const [scope,label] of [['session',text('会话累计','Session')],['request',text('本次请求','Latest request')]]){
+            const value=el('strong'), tokens=el('span','cp-cache-tokens'), fill=el('i');
+            const item=el('div','cp-cache-line',el('span','',label),value,tokens,el('span','cp-cache-track',fill));
+            rows[scope]={item,value,tokens,fill};
+            panel.append(item);
+          }
         }
+        const percent=el('strong'),capacity=el('div','cp-capacity'),fill=el('i');
+        const context=el('div','cp-metric-context',el('div','cp-cache-heading',
+          el('strong','',text('上下文容量','Context window')),percent),el('span','cp-cache-track',fill),capacity);
+        panel.append(context);
+        details={trigger,panel,rows,body,source,context,percent,capacity,fill,split};
       }
-      const percent=el('strong'),capacity=el('div','cp-capacity'),fill=el('i');
-      const context=el('div','cp-metric-context',el('div','cp-cache-heading',
-        el('strong','',text('上下文容量','Context window')),percent),el('span','cp-cache-track',fill),capacity);
-      panel.append(context);
-      details={trigger,panel,rows,body,source,context,percent,capacity,fill};
       doc.body.append(panel);
       trigger.setAttribute('aria-describedby',panel.id);
       panel.onpointerenter=hold;
@@ -732,7 +839,8 @@ function mountUsageCapsule(schedule) {
     const tokens=reported??(capacity>0 && percent!=null?Math.round(capacity*percent/100):null);
     if(reported!=null)percent=Math.min(100,100*reported/capacity);
     const current={last,capacity,round:data?.round,totals:data?.totals,duration:data?.duration,
-      tools:data?.tools,compactions:data?.compactions,reports:data?.reports,messageMs,messageTokens};
+      tools:data?.tools,compactions:data?.compactions,reports:data?.reports,messageMs,messageTokens,
+      sessionTurns:data?.sessionTurns,sessionReports:data?.sessionReports};
     return {turn:data?.turn,local:data?.local,current,percent,tokens,estimated:reported==null,
       rate,stream,ms,official:data?.ttft!=null||clock?.official,session:data?.session,request:data?.request};
   }

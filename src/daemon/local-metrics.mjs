@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · 2026-12-23
  * Opt-in local metrics. Only the daemon resolves paths. Never forward records,
  * text, file names or exception details to the renderer. */
@@ -23,6 +24,7 @@ function accept(state, p) {
     const previous = state.record?.complete && state.active !== p.turn_id ? state.record : null;
     state.active = p.turn_id;
     state.record = uuid(p.turn_id) ? {} : null;
+    if (state.record && state.fromHead) state.turns++;
     state.result = null;
     if (state.active === state.turn && previous) {
       state.record.previous = previous;
@@ -56,7 +58,17 @@ function accept(state, p) {
       r.session = session;
       r.capacity = count(p.info.model_context_window) || state.window;
       if (!state.partial) {
-        if (state.session?.total !== session.total) state.steps++;
+        // Counts from a truncated history would look like whole-session counts.
+        // Do not label usage reports as model or tool calls.
+        if (session.total==null || (!state.session && session.total !== r.last?.total)) state.fromHead=false;
+        if (state.session?.total !== session.total) {
+          state.steps++;
+          state.reports++;
+        }
+        if (state.fromHead) {
+          r.sessionTurns = state.turns;
+          r.sessionReports = state.reports;
+        }
         r.reports = state.steps;
       }
       // On a fresh rollout, the first cumulative snapshot must equal the
@@ -117,6 +129,47 @@ async function locate(root, id) {
   return actual;
 }
 
+// Start at the normal tail. A cold cursor may have landed inside a long turn,
+// or just after the preceding cumulative snapshot. Read only the missing prefix
+// and replay in order with fresh counters. Never add a replay to a live cursor.
+const lookback = 4 * limit;
+async function readBytes(handle,offset,length) {
+  const buf = Buffer.alloc(length);
+  const {bytesRead} = await handle.read(buf,0,length,offset);
+  if (bytesRead !== length) throw new Error('Rollout changed during read');
+  return buf;
+}
+
+function consume(state,buf) {
+  let from = 0, end;
+  while ((end = buf.indexOf(10,from)) >= 0) {
+    const line = buf.subarray(from,end);
+    from = end+1;
+    if (state.skip) { state.skip=false; continue; }
+    if (!line.subarray(0,160).includes('"event_msg"')) continue;
+    try {
+      const row = JSON.parse(line.toString('utf8'));
+      if (row.type === 'event_msg') accept(state,row.payload);
+    } catch { state.fromHead=false; } // Never log contents of a corrupt row.
+  }
+  state.offset += from;
+}
+
+async function coldCursor(handle,{id,turn,file},{size,ino}) {
+  let start = size, tail;
+  for (let span=limit; ; span*=2) {
+    const offset = Math.max(0,size-span);
+    const prefix = await readBytes(handle,offset,start-offset);
+    tail = tail ? Buffer.concat([prefix,tail]) : prefix;
+    const state = {id,turn,file,ino,offset,skip:offset>0,partial:offset>0,
+      fromHead:offset===0,turns:0,reports:0};
+    consume(state,tail);
+    if (!offset || span>=lookback || (state.active && state.active!==turn) ||
+        (!state.partial && state.baseline)) return state;
+    start = offset;
+  }
+}
+
 // One cursor per composer. Recheck the tail on replacement/truncate and never
 // retain a partial JSON line (it may include chat text).
 export function createMetricsReader(root = process.env.CODEX_HOME || path.join(os.homedir(),'.codex')) {
@@ -133,27 +186,15 @@ export function createMetricsReader(root = process.env.CODEX_HOME || path.join(o
       if ((await fs.realpath(file)) !== file) return null;
       const handle = await fs.open(file,'r');
       try {
-        const {size,ino,mtimeMs} = await handle.stat();
+        const stats = await handle.stat();
+        const {size,ino,mtimeMs} = stats;
         if (state.ino !== ino || state.offset > size || size-state.offset > limit ||
             (state.size === size && state.mtimeMs !== mtimeMs)) {
-          state = {id,turn,file,ino,offset:Math.max(0,size-limit),skip:size>limit,partial:size>limit};
+          state = await coldCursor(handle,state,stats);
+        } else {
+          if (state.size === size && state.mtimeMs === mtimeMs) return state.result ?? null;
+          consume(state,await readBytes(handle,state.offset,size-state.offset));
         }
-        if (state.size === size && state.mtimeMs === mtimeMs) return state.result ?? null;
-        const buf = Buffer.alloc(size-state.offset);
-        const {bytesRead} = await handle.read(buf,0,buf.length,state.offset);
-        if (bytesRead !== buf.length) return null;
-        let from = 0, end;
-        while ((end = buf.indexOf(10,from)) >= 0) {
-          const line = buf.subarray(from,end);
-          from = end+1;
-          if (state.skip) { state.skip=false; continue; }
-          if (!line.subarray(0,160).includes('"event_msg"')) continue;
-          try {
-            const row = JSON.parse(line.toString('utf8'));
-            if (row.type === 'event_msg') accept(state,row.payload);
-          } catch { /* Ignore corrupt rows, without logging their contents. */ }
-        }
-        state.offset += from;
         state.size = size;
         state.mtimeMs = mtimeMs;
         return state.result ?? null;

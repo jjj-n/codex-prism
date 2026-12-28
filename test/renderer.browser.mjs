@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.2. */
@@ -4958,6 +4959,92 @@ test('Image preview detection ignores thumbnails, unrelated dialogs and inactive
   }
 });
 
+test('Compact metrics separate reply, turn, request cache and session cache without changing the capsule',async t=>{
+  const settings={usageMode:'compact',localMetrics:true,hideNativeRing:true,cacheHitRate:true,outputTps:true};
+  const page=await usageFixture(t,settings);
+  page.setDefaultTimeout(3800);
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:11111111-1111-4111-8111-111111111111';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey='22222222-2222-4222-8222-222222222222';
+    window.__codexPrismHostCall=raw=>{
+      const msg=JSON.parse(raw);
+      if(msg.type!=='metricsSnapshot')return;
+      window.fillUsage=overrides=>window.__codexPrismMetrics(msg.serial,{
+        complete:true,capacity:128000,duration:120000,ttft:2500,messageMs:4000,messageTokens:320,tools:14,reports:20,
+        last:{input:31600,cached:30020,output:400,total:32000,reasoning:8},
+        round:{input:200000,cached:187500,output:6000,reasoning:1680},
+        session:{input:400000,cached:360000,output:10000,total:410000,reasoning:3030},...overrides
+      });
+      fillUsage();
+    };
+    document.querySelector('main').append(node);
+  });
+  const bar=page.locator('.cp-usage'),panel=page.locator('#codex-prism-cache-details');
+  await page.waitForSelector('.cp-usage-speed b:text-is("80.0")');
+  await bar.hover();
+  await panel.waitFor();
+  const content=()=>panel.innerText().then(v=>v.replace(/\s+/g,''));
+  const txt=await content();
+  for(const value of ['当前轮次','工具14次','120s','回复80.0tok/s','整轮50.0tok/s','TTFT2.50s','回复4.00s',
+    '本轮净增+12.5k','缓存率95.0%','输出比例思考链28%','正文/工具72%','32k/128k(25%)','全轮次平均缓存90.0%'])
+    assert.ok(txt.includes(value),value+' / '+txt);
+  assert.doesNotMatch(txt,/最近请求|已缓存|400,000|剩余|采样|—/);
+  assert.equal(await bar.evaluate(b=>getComputedStyle(b).fontSize),'14px');
+  assert.equal(await panel.locator('.cp-split-fill').evaluate(el=>el.style.width),'28%');
+  assert.ok(await panel.evaluate(p=>p.offsetHeight<=212 && p.scrollWidth===p.clientWidth));
+  await page.evaluate(()=>fillUsage({round:null}));
+  await panel.getByText('最近比例',{exact:true}).waitFor();
+  assert.match(await content(),/思考链2%.*正文\/工具98%/);
+  assert.doesNotMatch(await content(),/本轮净增|整轮50/);
+  await page.evaluate(()=>fillUsage({round:{output:100,reasoning:0}}));
+  await panel.getByText('思考链 0%',{exact:true}).waitFor();
+  assert.match(await content(),/正文\/工具100%/);
+  await page.evaluate(()=>fillUsage({round:{output:20,reasoning:30},last:null}));
+  await panel.locator('.cp-output-split').waitFor({state:'hidden'});
+  assert.doesNotMatch(await content(),/NaN|正文\/工具|思考链/);
+  await page.keyboard.press('Escape');
+  await panel.waitFor({state:'detached'});
+});
+
+test('Compact metrics use only verified session counts and follow appearance without remounting',async t=>{
+  const settings={usageMode:'compact',localMetrics:true,hideNativeRing:true,outputTps:true,cacheHitRate:false,
+    motionLevel:'off',liquidGlass:false,language:'zh-CN',mascot:{enabled:false}};
+  const page=await usageFixture(t,settings);
+  page.setDefaultTimeout(3500);
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:11111111-1111-4111-8111-111111111111';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey='22222222-2222-4222-8222-222222222222';
+    window.__codexPrismHostCall=raw=>{
+      const msg=JSON.parse(raw);if(msg.type!=='metricsSnapshot')return;
+      const last={input:2000,output:300,reasoning:90,total:2300,cached:1000};
+      window.__codexPrismMetrics(msg.serial,{last,round:last,session:last,capacity:8000,
+        ttft:1500,messageTokens:240,messageMs:2800,duration:23000,tools:6,sessionTurns:3,sessionReports:21});
+    };
+    document.querySelector('main').append(node);
+  });
+  await page.waitForSelector('.cp-usage-speed b:text-is("85.7")');
+  const panel=page.locator('#codex-prism-cache-details');
+  await page.locator('.cp-usage').press('Enter');
+  await panel.waitFor();
+  const txt=await panel.innerText();
+  assert.match(txt,/第3轮/);assert.match(txt,/3 轮.*21 次用量报告/);
+  assert.doesNotMatch(txt,/缓存/);
+  await panel.evaluate(p=>{window.cardNode=p;window.splitNode=p.querySelector('.cp-split-fill')});
+  const colors=new Set();
+  for(const [themeMode,skin,bubbleStyle] of [['dark','obsidian','classic'],['light','crystal','prism'],
+    ['dark','warm','aura'],['light','alabaster','classic']]){
+    const cfg=normalizeConfig({...settings,themeMode,[themeMode==='dark'?'darkPalette':'lightPreset']:skin,bubbleStyle});
+    await page.evaluate(s=>window.__codexPrismApplyHostState(s,false),cfg);
+    const info=await panel.evaluate(p=>[p===cardNode && splitNode===p.querySelector('.cp-split-fill'),
+      getComputedStyle(p).backgroundColor,getComputedStyle(p).color,p.scrollWidth===p.clientWidth]);
+    assert.ok(info[0] && info[3]);colors.add(info[1]+info[2]);
+  }
+  assert.equal(colors.size,4);
+  await page.keyboard.press('Escape');
+});
+
 test('Usage card merges matching counters, keeps different requests and uses raw context before rounded labels',async t=>{
   const page=await usageFixture(t,{usageMode:'full',localMetrics:true,hideNativeRing:true});
   page.setDefaultTimeout(3500);
@@ -5829,8 +5916,8 @@ test('Split thread ripples follow the chat column and drift after pointer activi
   await page.waitForSelector('.cp-runes',{state:'detached',timeout:2000});
 });
 
-async function twoChatPanes(t,localMetrics){
-  const page=await usageFixture(t,{localMetrics,usageMode:'standard',contextCapsule:false,cacheHitRate:true,outputTps:true,hideNativeRing:true,mascot:{enabled:true}});
+async function twoChatPanes(t,localMetrics,usageMode='standard'){
+  const page=await usageFixture(t,{localMetrics,usageMode,contextCapsule:false,cacheHitRate:true,outputTps:true,hideNativeRing:true,mascot:{enabled:true}});
   page.setDefaultTimeout(3500);
   await page.evaluate(()=>{
    const m=document.querySelector('main'),wrap=document.querySelector('[data-app-action-timeline-scroll]');
@@ -5844,7 +5931,7 @@ async function twoChatPanes(t,localMetrics){
      const q=JSON.parse(raw);if(q.type!=='metricsSnapshot')return;
      const i=ids.indexOf(q.thread),j=ids.indexOf(q.turn)-2;
      calls.push([i,j]);
-     const last={input:1000,cached:i===0?600:880,output:140,total:1140};
+     const last={input:1000,cached:i===0?600:880,output:140,total:1140,reasoning:i===0?14:56};
      setTimeout(()=>window.__codexPrismMetrics?.(q.serial,i===j?{complete:true,capacity:8000,duration:10000,ttft:i?6600:2200,messageMs:5000,messageTokens:i?300:200,last,session:last,round:last}:null),i?10:100);
    };
    for(const i of [0,1]){
@@ -5867,6 +5954,22 @@ async function twoChatPanes(t,localMetrics){
   });
   return page;
 }
+
+test('Compact side chat shows the right split and cache values in each pane without replacing its neighbor',async t=>{
+  const page=await twoChatPanes(t,true,'compact');
+  const panel=page.locator('#codex-prism-cache-details');
+  for(const [side,speed,share,cache] of [['L','40.0','10%','60.0%'],['R','60.0','40%','88.0%'],['L','40.0','10%','60.0%']]){
+    const bar=page.locator('section[data-side='+side+'] .cp-usage');
+    await bar.locator('b:text-is("'+speed+'")').waitFor();
+    await bar.hover();
+    await panel.waitFor({state:'visible'});
+    assert.equal(await panel.count(),1);
+    await panel.getByText('思考链 '+share,{exact:true}).waitFor();
+    assert.equal(await panel.locator('.cp-cache-badge').innerText(),'缓存率 '+cache);
+    assert.ok(await panel.evaluate(p=>p.scrollWidth===p.clientWidth));
+    await page.keyboard.press('Escape');
+  }
+});
 
 test('Side chat reads both local turns independently, including replies in reverse order and focus changes',async t=>{
   const page=await twoChatPanes(t,true);

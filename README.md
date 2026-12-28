@@ -1,3 +1,4 @@
+<!-- Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. -->
 <div align="center">
 
 # Codex Prism
@@ -154,12 +155,13 @@ The capsule stays hidden until the first measurement arrives. Only fields with r
 
 Speed, TTFT and cache values keep their appearance across turns and retries. Each field keeps its last verified reading in the same conversation until a new value replaces it, even across several turns without reports. The details card identifies prior readings. They do not count toward the new turn’s usage or speed. With local metrics enabled, Prism can recover the immediately preceding completed turn even if it missed the start event.
 
-- **Compact** keeps the ring, speed and latency together with cache details in the card. **Standard** supports inline cache and context percentages. **Full** adds window capacity and output from the latest request. Narrow windows wrap below the controls.
+- **Compact** keeps the ring, speed and latency together. Its two-section card shows reply and turn speed, TTFT, reply duration, net input (input minus cached tokens), the latest request’s cache rate, context and the weighted session cache rate. **Standard** supports inline cache and context percentages. **Full** adds window capacity and output from the latest request. Narrow windows wrap below the controls.
+- **Output split** compares reasoning tokens with the remaining output (text and tools) for the turn, falling back to a labeled last request. Missing splits are omitted. Session turn and report counts require the start of the history. Usage reports can differ from tool and model calls.
 - **Context** uses the latest verified request total and model window. Counts estimated from the native percentage alone carry an ≈ mark. Remaining space can differ from the auto-compaction threshold. Hiding the native ring only affects the Codex control.
 - **Cache hit rate** divides cached input by all input, either for the session (default) or for the latest request.
 - **Speed** initially includes tool time and waits between usage reports. The capsule always labels latency as TTFT. The card marks estimates based on the first reply time until an official measurement arrives. Where available, final message token counts and timestamps give average reply speed, excluding samples under 500 ms or above 600 tok/s. This does not measure instantaneous server throughput.
 
-**Local metrics are off by default.** Normally Prism uses only window events and interface identifiers, keeping up to 256 conversation readings in memory. If enabled, the existing daemon uses Node's built-in SQLite to locate the active local rollout via a read-only lookup in `state_5.sqlite`. It reads up to 4 MiB from the tail of the JSONL file, then processes appended records. Records may contain chat text. Only numeric metrics and lookup state remain in memory. No chat text is logged, uploaded or sent to the renderer. Turning this off stops reads and releases the cache.
+**Local metrics are off by default.** Normally Prism uses only window events and interface identifiers, keeping up to 256 conversation readings in memory. If enabled, the existing daemon uses Node's built-in SQLite to locate the active local rollout via a read-only lookup in `state_5.sqlite`. It starts with the last 4 MiB of JSONL and reads back up to 16 MiB in total if the turn start or preceding cumulative snapshot is missing. Subsequent reads process appended records. Records may contain chat text. Only numeric metrics and lookup state remain in memory. No chat text is logged, uploaded or sent to the renderer. Turning this off stops reads and releases the cache.
 
 Local metrics can replace the estimate with official TTFT after completion and recover final reply tokens, turn average speed, tool counts and turn totals. Unavailable or incompatible records and remote conversations fall back to window events. Unknown values are omitted or marked with a dash.
 

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Local numeric snapshots. No real profile access. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -131,4 +132,74 @@ test('local metrics reject indexed paths outside the sessions directory',async t
   const f=await setup(t,true); if(!f)return;
   writeFileSync(f.file,line('task_started')+line('task_complete',{time_to_first_token_ms:1}));
   assert.equal(await f.read(thread,turn),null);
+});
+
+// Start the default 4 MiB tail in the middle of a large record. The reader
+// needs the request *before* task_started, not just a matching turn ID.
+const bulk=n=>JSON.stringify({type:'response_item',payload:'private'+'x'.repeat(n)})+'\n';
+
+test('long local turns recover the baseline, ignore retries and continue incrementally',async t=>{
+  const f=await setup(t); if(!f)return;
+  const prev=count(100,20),first=count(200,50),second=count(300,100);
+  writeFileSync(f.file,line('task_started',{turn_id:other})+report(prev,prev)+
+    line('task_complete',{turn_id:other,duration_ms:70})+line('task_started')+
+    report(prev,prev)+line('item_completed',{item:{type:'CommandExecution'}})+
+    report(first,count(300,70))+bulk(4*1024*1024)+
+    line('item_completed',{item:{type:'WebSearch'}})+report(second,count(600,170)));
+  const snap=await f.read(thread,turn);
+  assert.equal(snap?.round?.output,150);
+  assert.equal(snap.round.reasoning,30);
+  assert.equal(snap.round.input-snap.round.cached,250);
+  assert.equal(snap.reports,2);
+  assert.equal(snap.tools,2);
+  assert.equal(snap.previous?.duration,70);
+  assert.equal(JSON.stringify(snap).includes('private'),false);
+  appendFileSync(f.file,report(second,count(600,170))+line('task_complete',{time_to_first_token_ms:1234}));
+  const end=await f.read(thread,turn);
+  assert.equal(end.ttft,1234);
+  assert.equal(end.round.output,150);
+  assert.equal(end.reports,2);
+  assert.equal(end.previous,undefined);
+});
+
+test('local metrics find the prior snapshot even if only the turn start fits in the tail',async t=>{
+  const f=await setup(t); if(!f)return;
+  const prev=count(100,20);
+  writeFileSync(f.file,line('task_started',{turn_id:other})+report(prev,prev)+bulk(4*1024*1024)+
+    line('task_started')+report(count(180,40),count(280,60))+line('task_complete'));
+  const data=await f.read(thread,turn);
+  assert.equal(data?.round?.input,180);
+  assert.equal(data.round.reasoning,8);
+});
+
+test('local metrics keep verified last-request data when the turn exceeds the lookback bound',async t=>{
+  const f=await setup(t); if(!f)return;
+  writeFileSync(f.file,line('task_started')+report(count(100,20),count(100,20)));
+  const chunk=bulk(1024*1024);
+  for(let i=0;i<17;i++)appendFileSync(f.file,chunk);
+  appendFileSync(f.file,line('item_completed',{item:{type:'WebSearch'}})+
+    report(count(180,40),count(280,60))+line('task_complete',{duration_ms:54321}));
+  const data=await f.read(thread,turn);
+  assert.equal(data?.last?.output,40);
+  assert.equal(data.duration,54321);
+  assert.equal(data.round,undefined);
+  assert.equal(data.tools,undefined);
+});
+
+test('local session summaries count unique reports and starts only with a complete history',async t=>{
+  const f=await setup(t); if(!f)return;
+  const prev=count(100,20);
+  const next=line('task_started')+line('task_started')+report(prev,prev)+
+    report(count(200,50),count(300,70))+report(count(200,50),count(300,70))+line('task_complete');
+  const first=line('task_started',{turn_id:other})+report(prev,prev)+line('task_complete',{turn_id:other});
+  writeFileSync(f.file,first+next);
+  const data=await f.read(thread,turn);
+  assert.equal(data?.sessionTurns,2);
+  assert.equal(data.sessionReports,2);
+  assert.equal(data.reports,1);
+  writeFileSync(f.file,bulk(4*1024*1024)+first+next);
+  const partial=await f.read(thread,turn);
+  assert.equal(partial?.round?.output,50);
+  assert.equal(partial.sessionTurns,undefined);
+  assert.equal(partial.sessionReports,undefined);
 });

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Styles stay scoped to the composer and its two native portals. */
@@ -241,6 +242,54 @@ html[data-codex-prism-enabled="1"] #codex-prism-cache-details {
   & .cp-metric-context .cp-cache-track { --cp-meter:var(--cp-load); height:4px; margin:4px 0 3px; }
   & .cp-metric-context strong:last-child { color:color-mix(in srgb,var(--cp-load) 80%,var(--cp-ink)); }
   & .cp-capacity { font-size:11px; color:var(--cp-muted); }
+  & [hidden] { display:none!important; }
+  /* The split uses one continuous track. The two widths always sum to 100%. */
+  --cp-think:light-dark(#a54b30,#f29b7e);
+  --cp-response:light-dark(#286471,#92c5d0);
+  --cp-hit:light-dark(#206b58,#91c7b2);
+  & .cp-output-split, & .cp-split-values, & .cp-net-values,
+  & .cp-summary-gauge, & .cp-summary-cache, & .cp-summary-footer {
+    display:flex; align-items:center; gap:7px;
+  }
+  & .cp-output-split { color:var(--cp-muted); margin-top:4px; flex-wrap:wrap; gap:2px 8px; }
+  & .cp-split-values { margin-left:auto; flex:1 1 auto; min-width:0; justify-content:flex-end; }
+  & .cp-split-values b:first-child { color:var(--cp-think); }
+  & .cp-split-values b:last-child { color:var(--cp-response); text-align:right; }
+  & .cp-split-values b { font-weight:600; overflow-wrap:anywhere; }
+  & .cp-split-track {
+    height:7px; flex:1 0 32px; max-width:108px; overflow:hidden; border-radius:8px;
+    background:color-mix(in srgb,var(--cp-response) 78%,transparent);
+  }
+  & .cp-split-fill { display:block; height:100%; background:light-dark(#d67555,#e37b60); }
+  &[data-mode="compact"] {
+    width:min(366px,calc(100vw - 16px)); padding:7px 10px 8px;
+    font-size:12px; line-height:1.45;
+    & .cp-cache-heading { padding-bottom:5px; border-bottom:1px solid var(--cp-line); }
+    & .cp-cache-heading span { font-size:11.5px; font-weight:550; white-space:pre-wrap; }
+    & > .cp-cache-heading:first-child strong::before { display:none; }
+    & .cp-metric-body:not(:empty) { margin-top:6px; gap:2px; }
+    & .cp-metric-line strong { font-weight:620; }
+    & .cp-net-input { align-items:center; }
+    & .cp-net-values { margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
+    & .cp-output-split { margin-top:0; }
+    & .cp-summary-heading:not(:first-child) { margin-top:9px; }
+    & .cp-metric-body[hidden] + .cp-summary-heading { margin-top:0; }
+    & .cp-summary-footer { justify-content:space-between; gap:3px 9px; margin-top:6px; flex-wrap:wrap; }
+    & .cp-summary-gauge { flex:1 1 auto; }
+    & .cp-summary-gauge .cp-cache-track { flex:1 1 54px; max-width:94px; height:7px; --cp-meter:var(--cp-load); }
+    & .cp-summary-gauge b { color:var(--cp-hit); }
+    &[data-cp-band]:not([data-cp-band="normal"]) .cp-summary-gauge b { color:var(--cp-load); }
+    & .cp-summary-cache { color:var(--cp-muted); gap:5px; margin-left:auto; }
+    & [data-hit="good"] { color:var(--cp-hit); }
+    & [data-hit="fair"] { color:light-dark(#86600c,#e8c274); }
+    & [data-hit="low"] { color:var(--cp-think); }
+    & [data-hit="bad"] { color:light-dark(#a63346,#ff93a4); }
+    & .cp-cache-badge {
+      font-size:11.5px; border-radius:4px; padding:0 6px; font-weight:620;
+      background:color-mix(in srgb,currentColor 12%,transparent);
+      box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 22%,transparent);
+    }
+  }
 }
 html[data-codex-prism-bubble="prism"] #codex-prism-cache-details {
   background-image:linear-gradient(125deg,color-mix(in srgb,var(--cp-tint) 9%,transparent),transparent 58%);
