@@ -1,3 +1,5 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Keep usage aligned during composer resize. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
@@ -135,6 +137,10 @@ html[data-codex-prism-enabled="1"] :is([data-cp-context],[data-cp-context-panel]
   &[data-cp-context="near"], &[data-cp-context-panel="near"], &[data-cp-band="near"] { --cp-load:light-dark(#914e0d,#f6bb72); }
   &[data-cp-context="high"], &[data-cp-context-panel="high"], &[data-cp-band="high"] { --cp-load:light-dark(#b32e48,#ff97a3); }
 }
+/* Avoid an extra row even before the next scheduled layout pass. */
+html[data-codex-prism-enabled="1"] [data-question-open]:not([data-question-open="false"]) .cp-usage {
+  display:none;
+}
 /* Keep the native height unless it would clip a wrapped row. */
 html[data-codex-prism-enabled="1"] [data-composer-surface-variant]:has(> .cp-usage[data-cp-grow]:not([hidden])) {
   min-height:min-content!important;
@@ -156,7 +162,7 @@ html[data-codex-prism-enabled="1"] [data-composer-surface-variant] .cp-usage {
     & > [data-cp-separator]::before { width:2px; height:2px; margin:0 0 0 2px; }
   }
   &[data-cp-stats="inline"] {
-    position:absolute; z-index:11; transform:translate(-100%,-50%);
+    position:absolute; top:var(--cp-usage-y); z-index:11; transform:translate(-100%,-50%);
     padding-inline:0 calc(var(--cp-usage-padding) - 1px); border-right:1px solid var(--cp-line);
   }
   &[data-cp-stats="inline"][data-cp-after-permissions] {
@@ -196,6 +202,20 @@ html[data-codex-prism-enabled="1"] [data-composer-surface-variant] .cp-usage {
     content:""; width:3px; height:3px; margin:0 1px 0 3px; background:currentColor; opacity:.45; border-radius:50%;
   }
   & .cp-usage-context { color:color-mix(in srgb,var(--cp-load) 60%,var(--cp-ink)); }
+}
+/* The editor can collapse before the next animation frame. Let layout
+   track the actual button in each composer, including during transitions.
+   Keep the measured Y for older hosts or when the native control is absent. */
+@supports (anchor-scope:--cp-access) and (top:anchor(--cp-access center)) {
+  html[data-codex-prism-enabled="1"] [data-composer-surface-variant] {
+    anchor-scope:--cp-access,--cp-meter-control;
+    & [data-composer-navigation-target="permissions"] { anchor-name:--cp-access; }
+    & [data-cp-context] { anchor-name:--cp-meter-control; }
+    & > .cp-usage[data-cp-stats="inline"] {
+      top:anchor(--cp-meter-control center,var(--cp-usage-y));
+      &[data-cp-after-permissions] { top:anchor(--cp-access center,var(--cp-usage-y)); }
+    }
+  }
 }
 /* The portal inherits the same palette, corner scale and material as Prism. */
 html[data-codex-prism-enabled="1"] #codex-prism-cache-details {

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Local numeric snapshots. No real profile access. */
@@ -27,12 +28,17 @@ async function setup(t,unsafe=false){
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const parent=path.join(dir,unsafe?'outside':'sessions','2026','12','23');
   mkdirSync(parent,{recursive:true});
-  const file=path.join(parent,'rollout-2026-12-23T01-02-03-'+thread+'.jsonl');
   const db=new DatabaseSync(path.join(dir,'state_5.sqlite'));
   db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY,rollout_path TEXT)');
-  db.prepare('INSERT INTO threads VALUES (?,?)').run(thread,file);
   db.close();
-  return {file,read:createMetricsReader(dir)};
+  const index=(id,key)=>{
+    const file=path.join(parent,'rollout-2026-12-23T01-02-03-'+key+'.jsonl');
+    const conn=new DatabaseSync(path.join(dir,'state_5.sqlite'));
+    try { conn.prepare('INSERT OR REPLACE INTO threads VALUES (?,?)').run(id,file); }
+    finally { conn.close(); }
+    return file;
+  };
+  return {file:index(thread,thread),index,read:createMetricsReader(dir)};
 }
 
 test('a fresh install enables local metrics, and manual opt-out survives reload, unrelated edits and reset',async t=>{
@@ -168,6 +174,60 @@ test('local metrics reject indexed paths outside the sessions directory',async t
 // Start the default 4 MiB tail in the middle of a large record. The reader
 // needs the request *before* task_started, not just a matching turn ID.
 const bulk=n=>JSON.stringify({type:'response_item',payload:'private'+'x'.repeat(n)})+'\n';
+
+const header=(id,extra={})=>JSON.stringify({type:'session_meta',payload:{id,...extra}})+'\n';
+const recording=(id,n,meta={})=>header(id,meta)+line('task_started')+
+  report(count(100,n),count(100,n))+line('task_complete',{time_to_first_token_ms:n*10});
+
+test('suffixed rollouts keep separate counters for copies sharing a turn, including long histories',async t=>{
+  const f=await setup(t); if(!f)return;
+  const a=f.index(thread,thread+'_'+other);
+  const b=f.index(other,other+'_'+thread);
+  writeFileSync(a,header(thread,{note:'private'.repeat(12000)})+bulk(4*1024*1024)+
+    line('task_started')+report(count(100,25),count(100,25)));
+  writeFileSync(b,recording(other,45,{forked_from_id:thread}));
+  const first=await f.read(thread,turn);
+  assert.equal(first?.session.output,25);
+  assert.equal(JSON.stringify(first).includes('private'),false);
+  appendFileSync(a,line('task_complete',{time_to_first_token_ms:250}));
+  assert.equal((await f.read(thread,turn)).ttft,250);
+  assert.equal((await f.read(other,turn)).ttft,450);
+  assert.equal((await f.read(thread,turn)).ttft,250);
+  assert.equal(await f.read(thread,other),null);
+});
+
+test('suffixed rollouts require a complete matching first record, including after replacement',async t=>{
+  const f=await setup(t); if(!f)return;
+  const a=f.index(thread,thread+'_'+other);
+  for(const bad of ['',header(other),'{invalid}\n',line('task_started'),header(other)+header(thread)]){
+    writeFileSync(a,bad+line('task_started')+line('task_complete',{time_to_first_token_ms:999}));
+    assert.equal(await f.read(thread,turn),null);
+  }
+  writeFileSync(a,recording(thread,25));
+  assert.equal((await f.read(thread,turn))?.ttft,250);
+  writeFileSync(a,recording(other,45,{note:'a different session, same turn but longer file'}));
+  assert.equal(await f.read(thread,turn),null);
+});
+
+test('a suffix cannot stand in for the thread, contain arbitrary text or bypass the sessions directory',async t=>{
+  const f=await setup(t); if(!f)return;
+  for(const key of [other+'_'+thread,thread+'_copy',thread+'_'+other+'_'+turn,thread+'_']){
+    const file=f.index(thread,key);
+    writeFileSync(file,recording(thread,45));
+    assert.equal(await f.read(thread,turn),null);
+  }
+  const outside=await setup(t,true);
+  writeFileSync(outside.index(thread,thread+'_'+other),recording(thread,25));
+  assert.equal(await outside.read(thread,turn),null);
+});
+
+test('a plain rollout with contradictory session metadata is never attributed to a copy',async t=>{
+  const f=await setup(t); if(!f)return;
+  writeFileSync(f.file,recording(other,45));
+  assert.equal(await f.read(thread,turn),null);
+  writeFileSync(f.file,recording(thread,25));
+  assert.equal((await f.read(thread,turn))?.ttft,250);
+});
 
 test('long local turns recover the baseline, ignore retries and continue incrementally',async t=>{
   const f=await setup(t); if(!f)return;

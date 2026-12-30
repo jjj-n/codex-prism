@@ -1,4 +1,7 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Keep usage aligned during composer resize. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
@@ -32,14 +35,6 @@ const usageShort=n=>n==null?'—':n>=1e6?+(n/1e6).toFixed(2)+'M':n>=1000?+(n/100
 const usageNumber=n=>n==null?'—':n.toLocaleString('en-US');
 const usageTime=n=>n==null?'—':n<1000?Math.round(n)+'ms':(n/1000).toFixed(2)+'s';
 
-// The selected sidebar row can still be a provisional client ID. Require a
-// matching local thread and turn on the daemon too, even with a detached tab.
-function usageOwner(v){
-  if(!v?.uuid)return '';
-  if(v.thread && !v.thread.startsWith('local:'))return '';
-  if(taskUUID(v.thread.slice(6)))return v.thread;
-  return localConversation(v.node);
-}
 function localConversation(node){
   let fiber=node?.[Object.keys(node||{}).find(k=>k.startsWith('__reactFiber'))];
   for(let i=0;fiber && i<64;i++,fiber=fiber.return){
@@ -54,16 +49,43 @@ const metricReceivers=new Map();
 let metricSerial=Math.floor(Math.random()*1e9);
 function receiveMetric(id,data){metricReceivers.get(id)?.(id,data);}
 function localUsageBridge(schedule,previewState){
-  let target,serial,timer,retry,snapshot;
+  let target,serial,timer,snapshot;
+  // A completed turn can arrive before its token counters are flushed.
+  function incomplete(){
+    if(!target)return false;
+    if(!snapshot?.complete)return true;
+    const cache=config.cacheScope==='request'?snapshot.last:snapshot.session;
+    return (config.cacheHitRate && (cache?.input==null || cache.cached==null)) ||
+      (config.outputTps && (snapshot.ttft==null || (!(snapshot.messageMs>0 && snapshot.messageTokens!=null) &&
+        !(snapshot.duration>0 && snapshot.round?.output!=null)))) ||
+      (config.contextCapsule && (!snapshot.capacity || snapshot.last?.total==null));
+  }
   function receive(id,data){
     if(disposed||!config.localMetrics||!target||id!==serial||doc.hidden)return;
-    if(!data && snapshot)return;
+    if(!data)return;
+    // Keep verified readings from this exact turn across partial refreshes.
+    // Never divide a token count by a different message's duration.
+    if(snapshot){
+      data={...data};
+      // An explicit null invalidates a count. Only reuse a group that
+      // was omitted entirely, never one field of a newer token report.
+      if(!('session' in data || 'last' in data || 'round' in data)){
+        for(const key of ['session','last','round'])data[key]=snapshot[key];
+        if(data.capacity===undefined)data.capacity=snapshot.capacity;
+      }
+      if(data.ttft===undefined)data.ttft=snapshot.ttft;
+      if(data.duration===undefined)data.duration=snapshot.duration;
+      if(!(data.messageMs>0 && data.messageTokens!=null) && snapshot.messageMs>0 && snapshot.messageTokens!=null){
+        data.messageMs=snapshot.messageMs;
+        data.messageTokens=snapshot.messageTokens;
+      }
+    }
     snapshot=data;
-    if(data)previewState(target.thread).snapshot={turn:target.turn,data};
-    if(data?.complete)clearTimeout(retry);
+    previewState(target.thread).snapshot={turn:target.turn,data};
     schedule();
   }
   function request(){
+    timer=null;
     if(!target||disposed||!config.localMetrics||doc.hidden)return;
     const {thread,turn,side}=target;
     metricReceivers.delete(serial);
@@ -73,38 +95,36 @@ function localUsageBridge(schedule,previewState){
     sendHost({type:'metricsSnapshot',access:updateAccess,thread:thread.slice(6),turn,side,serial});
   }
   function release(){
-    clearTimeout(timer);clearTimeout(retry);
+    clearTimeout(timer);timer=null;
     metricReceivers.delete(serial);
     if(!metricReceivers.size && win.__codexPrismMetrics===receiveMetric)delete win.__codexPrismMetrics;
     target=snapshot=serial=null;
   }
   function refresh(finish=false){
-    if(!target || snapshot?.complete)return;
+    if(!incomplete() || (timer && !finish))return;
     clearTimeout(timer);
     timer=setTimeout(request,finish?100:350);
-    clearTimeout(retry);
-    retry=setTimeout(request,finish?1250:2100);
   }
-  function read(v,live){
-    const thread=config.localMetrics && v?.uuid && !doc.hidden ?
-      (live?.thread || (target?.node===v.node && target?.turn===v.key && target?.row===v.thread ?
-        target.thread : usageOwner(v))) : '';
+  function read(v,live,recheck){
+    const thread=config.localMetrics && v?.uuid && !v.conflict && !doc.hidden ?
+      (live?.thread || v.thread) : '';
     if(!thread || !thread.startsWith('local:') || !taskUUID(thread.slice(6))){
       if(target)release();
       return null;
     }
     if(thread!==target?.thread||v.key!==target?.turn){
       release();
-      target={thread,turn:v.key,node:v.node,row:v.thread,side:v.side};
+      target={thread,turn:v.key,side:v.side};
       // Restore the exact turn during the round trip back to the daemon.
       const saved=previewState(thread).snapshot;
       if(saved?.turn===v.key)snapshot=saved.data;
       timer=setTimeout(request,80);
-      retry=setTimeout(request,1450);
+    }else if(recheck && !timer && incomplete()){
+      timer=setTimeout(request,80);
     }
     return snapshot && {thread,turn:v.key,...snapshot};
   }
-  return {read,refresh,release};
+  return {read,refresh,release,incomplete};
 }
 let dismissUsageDetails;
 function mountUsageCapsule(schedule,windowStats,primary) {
@@ -147,6 +167,32 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     for(const node of next)if(!watched.has(node))size.observe(node);
     watched=next;
   }
+  // One bounded sequence per visible turn. Re-resolve its owner before
+  // reading again: hydration can replace a row without changing the turn ID.
+  const delays=[1250,1750,3500,7500];
+  let checkTimer,checkKey='',attempt=0,recheck=false;
+  function cancelChecks(){
+    clearTimeout(checkTimer);
+    checkTimer=null;checkKey='';attempt=0;recheck=false;
+  }
+  function revisit(){
+    checkTimer=null;
+    if(!listener || disposed || doc.hidden || !box?.isConnected)return;
+    recheck=true;
+    invalidate();
+  }
+  function wakeMetrics(){
+    if(!listener || doc.hidden)return;
+    cancelChecks();
+    revisit();
+  }
+  function planCheck(v){
+    const key=v?.uuid && config.localMetrics && !doc.hidden &&
+      (bridge.incomplete() || v.conflict || !v.thread || v.thread.startsWith('local:client-new-thread:')) ?
+      v.thread+'/'+v.key : '';
+    if(key!==checkKey){cancelChecks();checkKey=key;}
+    if(key && !checkTimer && attempt<delays.length)checkTimer=setTimeout(revisit,delays[attempt++]);
+  }
   const identity=new MutationObserver(invalidate);
   const currentPage=()=>taskPage(box,box?.closest('main') || box?.parentElement);
   function invalidate(){
@@ -157,10 +203,11 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     if(view && (view.node?.isConnected===false || view.row?.isConnected===false))invalidate();
   }
   function reset(){
+    cancelChecks();
     bridge.release();
     closeDetails();
     identity.disconnect();
-    recoveredNode=null;
+    stopHydration();
     sample=view=displayed=null;
     metrics={};
     for(const field of Object.values(fields||{})){
@@ -193,23 +240,31 @@ function mountUsageCapsule(schedule,windowStats,primary) {
       // A tab can replace its transcript before committing a new editor.
       // Never pair two different local owners during that handoff.
       const editor=localConversation(box),turn=localConversation(node);
-      if(editor && turn && editor!==turn)return view=null;
+      next.conflict=!!(editor && turn && editor!==turn);
       next.thread=turn||editor;
-    }else if(next.uuid && next.thread.startsWith('local:client-new-thread:'))next.thread=usageOwner(next)||next.thread;
+    }else if(next.uuid && (!next.thread || next.thread.startsWith('local:'))){
+      const owner=localConversation(node);
+      if(next.thread && taskUUID(next.thread.slice(6))){
+        // A copy and its parent may have the same turn UUID. Wait for
+        // the sidebar and transcript to agree before using either one.
+        next.conflict=!!owner && next.thread!==owner;
+      }else next.thread=owner||next.thread;
+    }
     return view=next;
   }
   function accepts(v,thread,turn){
-    if(!v)return false;
+    if(!v || v.conflict)return false;
     if(v.thread && v.thread!==thread){
-      // The sidebar can lag a local turn change. It cannot authorize a
-      // report from a different host for the same conversation.
-      if(v.side || v.thread.split(':',1)[0]!==thread.split(':',1)[0])return false;
+      // Copies may share a turn UUID. Never override an identified local
+      // owner with a sibling's sample. A lagging row can catch up via history.
+      if(v.side || (v.thread.startsWith('local:') && taskUUID(v.thread.slice(6))) ||
+         v.thread.split(':',1)[0]!==thread.split(':',1)[0])return false;
     }
     if(!v.key)return v.thread===thread;
     return v.key===turn && (v.uuid || !v.thread || v.thread===thread);
   }
   function retained(v){
-    if(!v?.uuid)return null;
+    if(!v?.uuid || v.conflict)return null;
     const matches=entry=>entry && (entry.turn===v.key || entry.nextTurn===v.key);
     if(v.thread){
       const entry=history.get(v.thread);
@@ -229,7 +284,9 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     if(sample && (sample.page!==v?.page || sample.node!==v?.node ||
         !accepts(v,sample.thread,sample.turn)))sample=null;
     const live=sample || retained(v);
-    const local=bridge.read(v,live);
+    const local=bridge.read(v,live,recheck);
+    recheck=false;
+    planCheck(v);
     let next=live;
     if(local){
       const repeated=local.previous?.session?.total>0 && live?.totals?.total===local.previous.session.total;
@@ -581,24 +638,47 @@ function mountUsageCapsule(schedule,windowStats,primary) {
   }
   // On late attachment only, recover numeric timestamps from the visible
   // turn. React internals are optional; never keep the fiber or message body.
-  let recoveredNode, recoveredAt=0, recoveredClock;
-  function recoverTiming(active,thread){
+  // A historical page often starts halfway through a response. Observe
+  // that turn only until its beginning arrives, without retaining its items.
+  const hydration=new MutationObserver(schedule);
+  let recoveredNode,recoveredClock;
+  function stopHydration(){
+    hydration.disconnect();
+    recoveredNode=recoveredClock=null;
+  }
+  function recoverTiming(active,thread,running){
     const node=active?.node;
-    if(!node || !thread || !active.uuid)return;
+    if(!node || !thread || !active.uuid || active.conflict){
+      if(recoveredNode)stopHydration();
+      return;
+    }
+    if(running)hydration.disconnect();
+    if(node!==recoveredNode){
+      stopHydration();
+      recoveredNode=node;
+    }
     if(recoveredClock?.key===active.key && recoveredClock.thread===thread)return recoveredClock;
-    if(recoveredNode===node && performance.now()-recoveredAt<500)return;
-    recoveredNode=node;
-    recoveredAt=performance.now();
     try{
       const fiber=node[Object.keys(node).find(k=>k.startsWith('__reactFiber'))];
       for(const root of [fiber,fiber?.alternate]){
         const turn=root?.child?.memoizedProps?.turn;
-        if(turn?.turnId!==active.key || !Array.isArray(turn.items))continue;
-        const start=turn.turnStartedAtMs;
-        const first=turn.items.find(item=>item.type==='agentMessage')?.startedAtMs;
-        if(!Number.isFinite(start) || start<=0 || !Number.isFinite(first) || first<start)continue;
-        return recoveredClock={thread,key:active.key,start:start-performance.timeOrigin,ms:first-start};
+        if(turn?.turnId!==active.key)continue;
+        const clock={thread,key:active.key};
+        if(usageCount(turn.timeToFirstTokenMs)!=null){
+          hydration.disconnect();
+          return recoveredClock={...clock,ms:turn.timeToFirstTokenMs,official:true};
+        }
+        // A user message at the beginning, not the first agent message
+        // of an arbitrary page, establishes the start of this history.
+        const start=turn.turnStartedAtMs,items=turn.items;
+        if(!Number.isFinite(start) || start<=0 || !Array.isArray(items) ||
+           items[0]?.type!=='userMessage' || turn.hasMoreBefore || turn.isPartial)break;
+        const first=items.find(item=>item.type==='agentMessage')?.startedAtMs;
+        if(!Number.isFinite(first) || first<start)break;
+        hydration.disconnect();
+        return recoveredClock={...clock,ms:first-start};
       }
+      if(fiber && !running)hydration.observe(node,{childList:true,subtree:true});
     }catch{ /* Fall back to host events on different desktop builds. */ }
   }
   function keepTiming(thread,clock){
@@ -622,13 +702,21 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     if(msg.method==='turn/completed'){
       const ms=turn?.timeToFirstTokenMs;
       const clock=timings.get(thread);
-      if(config.outputTps && Number.isFinite(ms) && ms>=0 && clock?.key===key){
-        clock.ms=ms;
-        clock.official=true;
+      if(config.outputTps && usageCount(ms)!=null){
+        if(clock?.key===key){
+          clock.ms=ms;
+          clock.official=true;
+        }else if(taskUUID(key) && (!saved?.nextTurn || saved.nextTurn===key)){
+          // A resumed fork may deliver completion without a start event.
+          // A sidebar selection alone cannot identify the completed turn.
+          const active=mounted && locate();
+          if(saved?.turn===key || (active?.key===key && active.thread===thread && !active.conflict))
+            keepTiming(thread,{key,ms,official:true,reported:true});
+        }
       }
       if(saved?.turn===key)saved.duration=usageCount(turn?.durationMs);
       if(sample?.turn===key && sample.thread===thread)sample.duration=usageCount(turn?.durationMs);
-      if(mounted && accepts(view||locate(),thread,key)){bridge.refresh(true);schedule();}
+      if(mounted && accepts(view||locate(),thread,key)){cancelChecks();bridge.refresh(true);schedule();}
       return;
     }
     if(msg.method==='item/completed'){
@@ -762,6 +850,17 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     bridge.refresh();
     schedule();
   }
+  const questionSelector='[data-question-open]:not([data-question-open="false"])';
+  const questionWatch=new MutationObserver(schedule);
+  function watchQuestion(){
+    questionWatch.disconnect();
+    // Codex puts the flag on the composer wrapper. Watch ancestors, not
+    // the whole transcript, and leave other panes and approval cards alone.
+    for(let node=box;node;node=node.parentElement){
+      questionWatch.observe(node,{attributes:true,attributeFilter:['data-question-open']});
+      if(node.matches(chatColumn+',[data-app-shell-active-page]'))break;
+    }
+  }
   function unmount(){
     closeDetails();
     size.disconnect();
@@ -771,15 +870,17 @@ function mountUsageCapsule(schedule,windowStats,primary) {
   }
   function visibility(){
     if(doc.hidden)reset();
-    else invalidate();
+    else wakeMetrics();
   }
   function release(){
     if(listener && !primary)win.removeEventListener('message',onUsage);
     win.removeEventListener('keydown',trackTab,true);
     tabAt=0;
     doc.removeEventListener('visibilitychange',visibility);
+    win.removeEventListener('focus',wakeMetrics);
     listener=false;
     if(disposed || !config.enabled){history.clear();previews.clear();timings.clear();}
+    questionWatch.disconnect();
     reset();unmount();box=null;flags='';
   }
   function apply(next){
@@ -789,13 +890,14 @@ function mountUsageCapsule(schedule,windowStats,primary) {
       else checkView();
       return;
     }
-    if(!config.localMetrics)bridge.release();
+    if(!config.localMetrics){cancelChecks();bridge.release();}
     if(localEnabled && !config.localMetrics)previews.clear();
     localEnabled=config.localMetrics;
     if(box!==next)release();
     else unmount();
     box=next;flags=options;
     if(!box)return;
+    watchQuestion();
     const needed=config.cacheHitRate || config.outputTps || config.contextCapsule;
     if(!needed){history.clear();previews.clear();}
     if(!config.outputTps)timings.clear();
@@ -807,10 +909,12 @@ function mountUsageCapsule(schedule,windowStats,primary) {
         if(!primary)win.addEventListener('message',onUsage);
         win.addEventListener('keydown',trackTab,true);
         doc.addEventListener('visibilitychange',visibility);
+        win.addEventListener('focus',wakeMetrics);
       }else{
         if(!primary)win.removeEventListener('message',onUsage);
         win.removeEventListener('keydown',trackTab,true);
         doc.removeEventListener('visibilitychange',visibility);
+        win.removeEventListener('focus',wakeMetrics);
         reset();
       }
     }
@@ -902,6 +1006,12 @@ function mountUsageCapsule(schedule,windowStats,primary) {
   }
   function render(meter,model,percent,band,running){
     if(!box || !(config.contextCapsule || config.cacheHitRate || config.outputTps))return;
+    if(box.closest(questionSelector)){
+      // Keep collecting reports while the question replaces the toolbar.
+      closeDetails();
+      if(bar)setAttr(bar,'hidden','');
+      return;
+    }
     if(!meter && ((!model && !displayed) || !box.closest('[data-composer-placement="thread"],[data-thread-scroll-footer],[data-thread-find-composer]'))){
       unmount();return;
     }
@@ -913,12 +1023,12 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     const thread=displayed?.thread||active?.thread;
     const current=active?.key && active.key!==displayed?.turn?null:displayed;
     let clock=timings.get(thread);
-    if(fields.ttft && (!clock || clock.key!==active?.key || clock.ms==null)){
-      const recovered=recoverTiming(active,thread);
+    if(fields.ttft && current?.ttft==null && (!clock || clock.key!==active?.key || clock.ms==null)){
+      const recovered=recoverTiming(active,thread,running);
       if(recovered)clock=recovered;
-    }
-    if(active?.key && active.key!==clock?.key)clock=null;
-    const prior=previousTurn(active,thread,running,current);
+    }else if(recoveredNode)stopHydration();
+    if(active?.conflict || (active?.key && active.key!==clock?.key))clock=null;
+    const prior=active?.conflict?null:previousTurn(active,thread,running,current);
     const live=describeTurn(current,clock,percent,active?.uuid);
     const {rate:liveRate,ms:liveMs,stream:liveStream,current:summary}=live;
     const {last,capacity:cap}=summary;
@@ -1037,7 +1147,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
         y>rect.top+11*zoom && y<rect.bottom-11*zoom;
       if(inline){
         bar.style.left=(origin-rect.left)/zoom-box.clientLeft+'px';
-        bar.style.top=(y-rect.top)/zoom-box.clientTop+box.scrollTop+'px';
+        bar.style.setProperty('--cp-usage-y',(y-rect.top)/zoom-box.clientTop+box.scrollTop+'px');
       }
     }
     setAttr(bar,'data-cp-after-permissions',inline && leading?'1':null);

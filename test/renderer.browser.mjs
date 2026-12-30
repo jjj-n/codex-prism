@@ -1,4 +1,7 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Keep usage aligned during composer resize. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
@@ -4754,6 +4757,54 @@ test('Wallpaper Engine softens repeated textured flashes but allows lasting brig
   assert.ok(result.burst<36&&result.next<70&&result.recover<20&&result.day>230,JSON.stringify(result));
   assert.notEqual(result.base,'rgba(0, 0, 0, 0)');
 });
+test('Usage stays aligned on the first layout after Enter in each pane and during animated collapse',async t=>{
+  const page=await twoChatPanes(t,true);
+  page.setDefaultTimeout(6500);
+  if(!await page.evaluate(()=>CSS.supports('anchor-scope:--cp-toolbar') && CSS.supports('top:anchor(--cp-toolbar center)'))){
+    t.skip('Native anchor positioning unavailable');return;
+  }
+  await page.evaluate(()=>{
+    const boxes=[...document.querySelectorAll('section[data-side] [data-composer-surface-variant]')];
+    const center=node=>{const r=node.getBoundingClientRect();return r.top+r.height/2};
+    window.alignment=()=>boxes.map(box=>{
+      const button=box.querySelector('[data-composer-navigation-target="permissions"]') || box.querySelector('#ring');
+      return center(box.querySelector('.cp-usage'))-center(button);
+    });
+    boxes.forEach((box,i)=>{
+      const lead=box.querySelector('[data-composer-leading-controls]');
+      lead.style.display='flex';lead.querySelector('button').style.width='26px';
+      lead.insertAdjacentHTML('beforeend','<button data-composer-navigation-target="permissions" style="width:76px">完全访问</button>');
+      box.querySelector('[data-composer-body]').style.height=i?'48px':'36px';
+      const editor=box.querySelector('.ProseMirror');
+      editor.textContent='one\ntwo\nthree\nfour';
+      editor.style.height='72px';
+      if(i)editor.style.transition='height 180ms linear';
+      editor.addEventListener('keydown',ev=>{
+        if(ev.key!=='Enter')return;
+        ev.preventDefault();
+        // Read the first collapsed layout before a scheduled JS refresh can fix it.
+        requestAnimationFrame(()=>{
+          editor.textContent='';
+          editor.style.height='40px';
+          window.offsets=[alignment()];
+          const watch=new ResizeObserver(()=>offsets.push(alignment()));
+          watch.observe(editor);
+          window.observer=watch;
+        });
+      });
+    });
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.cp-usage[data-cp-after-permissions]').length===2 &&
+    alignment().every(n=>Math.abs(n)<1));
+  for(const side of ['L','R']){
+    const editor=page.locator('section[data-side='+side+'] .ProseMirror');
+    await editor.press('Enter');
+    await page.waitForFunction(side=>document.querySelector('section[data-side='+side+'] .ProseMirror').offsetHeight===40,side);
+    const offsets=await page.evaluate(()=>{observer.disconnect();return offsets.concat([alignment()])});
+    assert.ok(offsets.flat().every(d=>Math.abs(d)<1),JSON.stringify(offsets));
+  }
+});
+
 test('Usage follows the permissions button, wraps on narrow layouts and falls back when it disappears',async t=>{
   const page=await usageFixture(t);
   await populateUsage(page);
@@ -5581,6 +5632,223 @@ async function backgroundMetricsFixture(t){
   return page;
 }
 
+test('Usage hides only for the open question, closes details and keeps updates until dismissal',async t=>{
+  const page=await twoChatPanes(t,false);
+  const left=page.locator('[data-side=L]'),right=page.locator('[data-side=R]');
+  await page.evaluate(()=>{emitReport(0);emitReport(1)});
+  await left.locator('.cp-usage-cache b:text-is("60%")').waitFor();
+  const bar=left.locator('.cp-usage');
+  await bar.press('Enter');
+  const details=page.locator('#codex-prism-cache-details');
+  await details.waitFor();
+  await left.evaluate(el=>{
+    const wrap=el.querySelector('[data-composer-surface-variant]').parentElement;
+    wrap.setAttribute('data-question-open','true');
+  });
+  await bar.waitFor({state:'hidden',timeout:1200});
+  await details.waitFor({state:'detached',timeout:1200});
+  assert.equal(await right.locator('.cp-usage-cache b').innerText(),'88%');
+  await page.evaluate(()=>{
+    report({id:'11111111-1111-2222-3333-000000000000',key:'33333333-1111-2222-3333-000000000000',cached:730,total:200});
+  });
+  await left.evaluate(el=>el.querySelector('[data-question-open]').removeAttribute('data-question-open'));
+  await left.locator('.cp-usage-cache b:text-is("73%")').waitFor();
+  assert.equal(await details.count(),0);
+  await left.evaluate(el=>el.querySelector('[data-composer-surface-variant]').setAttribute('data-question-open',''));
+  await bar.waitFor({state:'hidden'});
+  await left.evaluate(el=>el.querySelector('[data-composer-surface-variant]').setAttribute('data-question-open','false'));
+  await bar.waitFor();
+  assert.equal(await left.locator('.cp-usage-cache b').innerText(),'73%');
+});
+
+test('Persistent TTFT ignores a paginated tail and recomputes when the start is loaded',async t=>{
+  const page=await usageFixture(t,{localMetrics:true,contextCapsule:false});
+  page.setDefaultTimeout(3500);
+  await page.evaluate(()=>{
+    const row=document.querySelector('aside div'),id='11111111-1111-4111-8111-111111111111';
+    const key='22222222-2222-4222-8222-222222222222';
+    row.dataset.appActionSidebarThreadHostId='durable';
+    row.dataset.appActionSidebarThreadId='durable:'+id;
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    const turn={turnId:key,turnStartedAtMs:1000,durationMs:7620539,items:[]};
+    window.fill=n=>{
+      turn.items=Array.from({length:n},()=>({type:'commandExecution'}));
+      for(const [i,delta] of [[0,5775813],[403,7229513],[499,7595610]]){
+        if(i>=500-n)turn.items[i-(500-n)]={type:'agentMessage',startedAtMs:1000+delta};
+      }
+      node.append(document.createElement('div'));
+    };
+    window.loadStart=()=>{
+      turn.items.unshift({type:'userMessage',startedAtMs:1000},{type:'agentMessage',startedAtMs:3370});
+      node.append(document.createElement('div'));
+    };
+    node.__reactFiber$test={child:{memoizedProps:{turn}}};
+    window.reads=0;
+    window.__codexPrismHostCall=raw=>{if(JSON.parse(raw).type==='metricsSnapshot')reads++};
+    fill(100);
+    document.querySelector('main').append(node);
+  });
+  const timing=page.locator('.cp-usage-ttft');
+  await page.waitForTimeout(200);
+  assert.equal(await timing.isVisible(),false);
+  await page.evaluate(()=>fill(500));
+  await page.waitForTimeout(200);
+  assert.equal(await timing.isVisible(),false);
+  await page.evaluate(()=>loadStart());
+  await page.waitForSelector('.cp-usage-ttft strong:text-is("2.4s")');
+  assert.equal(await page.evaluate(()=>reads),0);
+});
+
+test('Usage records official completion timing after a missed start without imposing a time cap',async t=>{
+  const page=await backgroundMetricsFixture(t);
+  await page.evaluate(()=>{
+    const send=(i,ms)=>window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,
+      data:{type:'mcp-notification',method:'turn/completed',hostId:'local',params:{
+        threadId:'11111111-1111-4111-8111-111111111111',turn:{id:String(i).repeat(8)+'-1111-4111-8111-111111111111',timeToFirstTokenMs:ms}}}}));
+    send(3,137500);send(4,100);
+  });
+  await page.waitForSelector('.cp-usage-ttft strong:text-is("137.5s")',{timeout:1200});
+});
+
+async function delayedForkFixture(t,partial=false){
+  const page=await usageFixture(t,{localMetrics:true,contextCapsule:false,usageMode:'standard'});
+  page.setDefaultTimeout(5500);
+  await page.evaluate(partial=>{
+    const id=n=>String(n).repeat(8)+'-1111-4111-8111-111111111111';
+    const node=document.createElement('article'),row=document.querySelector('aside div');
+    window.reads=[];
+    window.readyAt=3;
+    window.selectCopy=i=>{row.dataset.appActionSidebarThreadId='local:'+id(i)};
+    window.owner=i=>{node.__reactFiber$test={memoizedProps:{hostId:'local',conversationId:id(i)}}};
+    window.__codexPrismHostCall=raw=>{
+      const q=JSON.parse(raw);
+      if(q.type!=='metricsSnapshot')return;
+      const i=Number(q.thread[0]);
+      reads.push(i);
+      const session={input:1000,output:100,cached:i===1?810:740,total:1100};
+      const timing={ttft:9463,messageTokens:1864,messageMs:26139};
+      const counts={session,last:session,round:session};
+      const data=partial ? (reads.length===1?timing:{...counts,messageMs:5000}) :
+        reads.length<readyAt?null:{...timing,...counts};
+      window.__codexPrismMetrics(q.serial,data && {complete:true,...data});
+    };
+    node.dataset.contentSearchTurnKey=id(3);
+    selectCopy(2);
+    document.querySelector('main').append(node);
+    let clock=1000;
+    Object.defineProperty(performance,'now',{value:()=>clock,configurable:true});
+    for(const total of [200,260]){
+      report({id:id(2),key:id(3),total,input:null,cached:null});
+      clock+=1000;
+    }
+  },partial);
+  if(!partial)await page.waitForSelector('.cp-usage-speed b:text-is("60.0")');
+  return page;
+}
+
+test('Fork metrics keep speed and TTFT as missing cache counters arrive separately',async t=>{
+  const page=await delayedForkFixture(t,true);
+  await page.waitForSelector('.cp-usage-ttft strong:text-is("9.5s")');
+  assert.equal(await page.locator('.cp-usage-speed b').innerText(),'71.3');
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")');
+  assert.equal(await page.locator('.cp-usage-speed b').innerText(),'71.3');
+  assert.equal(await page.locator('.cp-usage-ttft strong').innerText(),'9.5s');
+  assert.deepEqual(await page.evaluate(()=>reads),[2,2]);
+});
+
+test('Fork metrics recover after two missed snapshots without typing or a new turn',async t=>{
+  const page=await delayedForkFixture(t);
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")',{timeout:4900});
+  assert.deepEqual(await page.locator('.cp-usage b').allTextContents(),['74%','71.3']);
+  assert.equal(await page.locator('.cp-usage-ttft strong').innerText(),'9.5s');
+  assert.deepEqual(await page.evaluate(()=>reads),[2,2,2]);
+});
+
+test('Metrics verify copy identity on retry and leave late parent reports isolated',async t=>{
+  const page=await delayedForkFixture(t);
+  await page.evaluate(()=>{readyAt=1;owner(2);selectCopy(1)});
+  await page.waitForTimeout(350);
+  assert.equal(await page.evaluate(()=>reads.includes(1)),false);
+  await page.evaluate(()=>{
+    selectCopy(2);
+    report({id:'11111111-1111-4111-8111-111111111111',key:'33333333-1111-4111-8111-111111111111',cached:810,total:300});
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")');
+  assert.equal(await page.evaluate(()=>reads.includes(1)),false);
+});
+
+test('Usage retries incomplete local counters on focus and stops after manual opt-out',async t=>{
+  const page=await delayedForkFixture(t);
+  await page.evaluate(()=>{readyAt=100});
+  await page.waitForFunction(()=>reads.length>=1);
+  await page.evaluate(()=>{readyAt=2;window.dispatchEvent(new Event('focus'))});
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")',{timeout:1000});
+  await page.evaluate(()=>{readyAt=100;selectCopy(1)});
+  await page.waitForFunction(()=>reads.includes(1));
+  await page.keyboard.press('Alt+Shift+p');
+  await page.locator('[data-tab=appearance]').click();
+  await page.getByRole('switch',{name:'本地增强统计',exact:true}).click();
+  await page.keyboard.press('Alt+Shift+p');
+  const before=await page.evaluate(()=>reads.length);
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(1850);
+  assert.equal(await page.evaluate(()=>reads.length),before);
+  assert.equal(await page.evaluate(()=>typeof window.__codexPrismMetrics),'undefined');
+});
+
+test('Usage separates copies that share a turn UUID, even while reusing the same message node',async t=>{
+  const page=await backgroundMetricsFixture(t);
+  const cache=page.locator('.cp-usage-cache b');
+  await page.evaluate(()=>{
+    const key='33333333-1111-4111-8111-111111111111';
+    pushReport(1,890,150,{key});
+  });
+  await page.waitForTimeout(120);
+  assert.equal(await cache.innerText(),'76%');
+  await page.evaluate(()=>selectChat(1,2));
+  await page.waitForSelector('.cp-usage-cache b:text-is("89%")');
+  await page.evaluate(()=>pushReport(0,810,160));
+  await page.waitForTimeout(120);
+  assert.equal(await cache.innerText(),'89%');
+  await page.evaluate(()=>selectChat(0));
+  await page.waitForSelector('.cp-usage-cache b:text-is("81%")');
+  assert.equal(await page.evaluate(()=>requests),0);
+});
+
+test('Metrics use the owning copy when switching between identical local turn IDs',async t=>{
+  const page=await usageFixture(t,{localMetrics:true,contextCapsule:false,cacheScope:'session'});
+  page.setDefaultTimeout(4000);
+  await page.evaluate(()=>{
+    const ids=[1,2,3,4].map(n=>String(n).repeat(8)+'-1111-4111-8111-111111111111');
+    const row=document.querySelector('aside div');
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=ids[3];
+    document.querySelector('main').append(node);
+    window.reads=[];
+    window.pick=i=>{row.dataset.appActionSidebarThreadId='local:'+ids[i]};
+    window.replyFrom=i=>report({id:ids[i],key:ids[3],cached:950});
+    window.__codexPrismHostCall=raw=>{
+      const m=JSON.parse(raw);
+      if(m.type!=='metricsSnapshot')return;
+      const i=ids.indexOf(m.thread);
+      reads.push([i,ids.indexOf(m.turn)]);
+      const session={input:1000,cached:[610,740,880][i],output:100,total:1100};
+      window.__codexPrismMetrics(m.serial,{complete:true,ttft:(i+1)*1000,session,last:session});
+    };
+    pick(0);
+  });
+  const check=async value=>page.waitForSelector('.cp-usage-cache b:text-is("'+value+'%")');
+  await check(61);
+  await page.evaluate(()=>{pick(1);replyFrom(0)});
+  await check(74);
+  await page.evaluate(()=>{pick(2);replyFrom(1)});
+  await check(88);
+  await page.evaluate(()=>pick(0));
+  await check(61);
+  assert.deepEqual(await page.evaluate(()=>reads.slice(0,3)),[[0,3],[1,3],[2,3]]);
+});
+
 test('Background usage survives interleaved chats with no local reads or leakage into the foreground',async t=>{
   const page=await backgroundMetricsFixture(t);
   const visible=()=>page.locator('.cp-usage b').allTextContents();
@@ -6100,7 +6368,8 @@ async function twoChatPanes(t,localMetrics,usageMode='standard'){
      rail.querySelectorAll('.cp-usage,#codex-prism-mascot-host,.cp-smooth-caret,.cp-prism-rim-cv').forEach(el=>el.remove());
      const turn=document.createElement('article');turn.dataset.turnTranscript='';turn.dataset.contentSearchTurnKey=ids[i+2];turn.style.height='30px';
      const owner={memoizedProps:{hostId:'local',conversationId:ids[i]}};
-     turn.__reactFiber$test={return:owner,child:{memoizedProps:{turn:{turnId:ids[i+2],turnStartedAtMs:1000,items:[{type:'agentMessage',startedAtMs:i?8000:3500}]}}}};
+     turn.__reactFiber$test={return:owner,child:{memoizedProps:{turn:{turnId:ids[i+2],turnStartedAtMs:1000,items:[
+       {type:'userMessage',startedAtMs:1000},{type:'agentMessage',startedAtMs:i?8000:3500}]}}}};
      rail.querySelector('[data-composer-surface-variant]').__reactFiber$test=owner;
      rail.prepend(turn);side.append(rail);pane.append(side);
    }

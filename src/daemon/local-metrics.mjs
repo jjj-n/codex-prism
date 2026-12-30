@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
 /* Codex Prism · GPL-3.0-only · 2026-12-23
  * Opt-in local metrics. Only the daemon resolves paths. Never forward records,
@@ -124,8 +125,10 @@ async function locate(root, id) {
   if (!file || !path.isAbsolute(file)) return;
   const actual = await fs.realpath(file);
   const relative = path.relative(base,actual).split(path.sep).join('/');
-  if (!/^sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[\w.-]+\.jsonl$/i.test(relative) ||
-      !relative.endsWith(id+'.jsonl')) return;
+  if (!/^sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[\w.-]+\.jsonl$/i.test(relative)) return;
+  // The optional suffix identifies a file, never the owner of a conversation.
+  const [stem,suffix,...rest] = path.basename(actual,'.jsonl').split('_');
+  if (!stem.endsWith('-'+id) || rest.length || (suffix !== undefined && !uuid(suffix))) return;
   return actual;
 }
 
@@ -138,6 +141,25 @@ async function readBytes(handle,offset,length) {
   const {bytesRead} = await handle.read(buf,0,length,offset);
   if (bytesRead !== length) throw new Error('Rollout changed during read');
   return buf;
+}
+
+// Check the first complete record on the same handle as the numeric tail.
+// It can contain large instructions. Do not retain the record on the cursor.
+async function ownsRollout(handle,size,id,suffixed) {
+  const max = Math.min(size,1024*1024);
+  let buf = await readBytes(handle,0,Math.min(max,32*1024));
+  let end = buf.indexOf(10);
+  // A legacy headerless file may begin with a multi-megabyte response.
+  if (!suffixed && end < 0 && buf.subarray(0,160).includes('"response_item"')) return true;
+  while (end < 0 && buf.length < max) {
+    const next = Math.min(max,buf.length*4);
+    buf = Buffer.concat([buf,await readBytes(handle,buf.length,next-buf.length)]);
+    end = buf.indexOf(10);
+  }
+  if (end < 0) return false;
+  const row = JSON.parse(buf.toString('utf8',0,end).replace(/^\uFEFF/,''));
+  if (row?.type === 'session_meta') return row.payload?.id === id;
+  return !suffixed && (row?.type === 'event_msg' || row?.type === 'response_item');
 }
 
 function consume(state,buf) {
@@ -188,11 +210,18 @@ export function createMetricsReader(root = process.env.CODEX_HOME || path.join(o
       try {
         const stats = await handle.stat();
         const {size,ino,mtimeMs} = stats;
-        if (state.ino !== ino || state.offset > size || size-state.offset > limit ||
-            (state.size === size && state.mtimeMs !== mtimeMs)) {
+        if (state.ino === ino && state.size === size && state.mtimeMs === mtimeMs)
+          return state.result ?? null;
+        const cold = state.ino !== ino || state.offset > size || size-state.offset > limit ||
+          (state.size === size && state.mtimeMs !== mtimeMs);
+        const suffixed = path.basename(file).includes('_');
+        if ((cold || suffixed) && !(await ownsRollout(handle,size,id,suffixed))) {
+          state = undefined;
+          return null;
+        }
+        if (cold) {
           state = await coldCursor(handle,state,stats);
         } else {
-          if (state.size === size && state.mtimeMs === mtimeMs) return state.result ?? null;
           consume(state,await readBytes(handle,state.offset,size-state.offset));
         }
         state.size = size;
