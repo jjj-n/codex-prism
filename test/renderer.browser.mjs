@@ -1,8 +1,14 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Keep usage aligned during composer resize. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by XiGuaOhh. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by XiGuaOhh. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-26 by jayjay9191. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-25 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.2. */
@@ -2183,6 +2189,52 @@ test('a late transcript keeps the pending thread time and an explicit failure be
   assert.ok(Math.abs(await secondsInChip(page)-26)<5);
 });
 
+test('lightweight switches retain the clock text and reuse one pet across cached pages',async t=>{
+  const page=await fixture(t,{...workSettings,performanceMode:true});
+  await runningTab(page,'first','turn-a','正在编辑');
+  await untilTask(page,'editing');
+  await page.evaluate(()=>{
+    window.firstTick=document.querySelector('.cp-status-clock').firstChild;
+    window.firstPet=document.querySelector('#codex-prism-mascot-host');
+  });
+  await page.waitForFunction(()=>document.querySelector('.cp-status-clock').textContent!=='0:00',null,{timeout:3000});
+  assert.ok(await page.evaluate(()=>window.firstTick===document.querySelector('.cp-status-clock').firstChild));
+  await page.evaluate(()=>{
+    const a=document.querySelector('main'), b=a.cloneNode(true);
+    b.id='second';
+    b.querySelector('#codex-prism-mascot-host')?.remove();
+    b.querySelector('[data-activity-text-slot]').textContent='正在测试';
+    b.querySelector('[data-content-search-turn-key]').dataset.contentSearchTurnKey='turn-b';
+    a.after(b); a.hidden=true; a.dataset.appShellActivePage='false';
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:second';
+  });
+  await untilTask(page,'testing');
+  assert.ok(await page.evaluate(()=>!!window.firstPet && window.firstPet.closest('main')?.id==='second'));
+  assert.equal(await page.locator('#codex-prism-mascot-host').count(),1);
+});
+
+test('lightweight switches update the task and pet during continuous sidebar scrolling',async t=>{
+  const page=await fixture(t,{...workSettings,performanceMode:true,freezeOnScroll:true});
+  await runningTab(page,'first','turn-a','正在编辑');
+  await untilTask(page,'editing');
+  await page.evaluate(()=>{
+    const a=document.querySelector('main'), b=a.cloneNode(true);
+    b.id='second';
+    b.querySelector('#codex-prism-mascot-host')?.remove();
+    b.querySelector('[data-activity-text-slot]').textContent='正在测试';
+    b.querySelector('[data-content-search-turn-key]').dataset.contentSearchTurnKey='turn-b';
+    const nav=document.querySelector('aside');
+    nav.setAttribute('data-app-action-sidebar-scroll','');
+    a.after(b); a.hidden=true; a.dataset.appShellActivePage='false';
+    nav.querySelector('div').dataset.appActionSidebarThreadId='local:second';
+    const scroll=()=>nav.dispatchEvent(new WheelEvent('wheel',{deltaY:15,bubbles:true}));
+    queueMicrotask(()=>{scroll();window.keepScrolling=setInterval(scroll,60);});
+  });
+  await untilTask(page,'testing');
+  assert.equal(await page.locator('#second #codex-prism-mascot-host').count(),1);
+  await page.evaluate(()=>clearInterval(window.keepScrolling));
+});
+
 test('task clock survives switching between running sessions and replacing the editor, resets on the next turn',async t=>{
   const page=await fixture(t,workSettings);
   await runningTab(page,'first','turn-a','正在编辑');
@@ -3449,23 +3501,57 @@ test('standalone theme picker produces four offline imports without the daemon, 
   assert.deepEqual(traffic,[]);
 });
 
-test('a high-rate local import caps presentation while reading and returns to the same decoder on interaction',async t=>{
+for(const [condition,fps] of [
+  ['follows the delivered frame rate',null],
+  ['caps presentation for steady 60 fps input',60],
+  ['keeps native playback when delivery drops to 20 fps',20],
+])test('a high-rate local import '+condition,async t=>{
   const settings=normalizeConfig({mascot:{enabled:false},onDemand:false,
     wallpaper:{enabled:true,file:'local.mp4',name:'local.mp4',mime:'video/mp4'}});
   const page=await fixture(t,settings);
   // Reuse the known 60 fps fixture as an ordinary import, with no companion rendition.
   await transferWallpaper({evaluate:expression=>page.evaluate(expression)},normalizeConfig({wallpaper:{...SPECTRUM,enabled:true}}));
   await page.evaluate(cfg=>window.__codexPrismApplyHostState(cfg,true),settings);
-  const video=page.locator('video.cp-wp-media');
-  await page.waitForFunction(()=>document.querySelector('video')?.currentTime>.1,null,{timeout:5000});
-  const src=await video.evaluate(v=>v.src);
+  const video=await page.locator('video.cp-wp-media').elementHandle({timeout:5000});
+  await page.waitForFunction(v=>v.currentTime>.1,video,{timeout:5000});
   await page.mouse.move(400,460);
-  const canvas=page.locator('canvas.cp-reading-frame');
-  await canvas.waitFor({state:'visible',timeout:7500});
-  assert.equal(await video.evaluate(v=>v.playbackRate),1);
+  const src=await video.evaluate((v,fps)=>{
+    // Keep real decoding and frame callbacks. Only the two fixed-rate cases
+    // substitute media timestamps for the initial ten-frame reading probe.
+    const request=v.requestVideoFrameCallback.bind(v);
+    let first,count=0;
+    v.requestVideoFrameCallback=callback=>request((now,frame)=>{
+      const mediaTime=fps ? count/fps : frame.mediaTime;
+      if(!count || mediaTime<first){first=mediaTime;count=0;}
+      const last=++count===10;
+      if(last)delete v.requestVideoFrameCallback;
+      callback(now,fps ? {...frame,mediaTime} : frame);
+      if(!last)return;
+      // Snapshot the decision before a later slow canvas copy can trigger a bailout.
+      const canvas=document.querySelector('canvas.cp-reading-frame');
+      v.readingSample={
+        span:mediaTime-first,capped:!!canvas,
+        visible:(canvas || v).checkVisibility({checkOpacity:true,checkVisibilityCSS:true}),
+        opacity:v.style.opacity,paused:v.paused,rate:v.playbackRate,time:v.currentTime,
+      };
+    });
+    return v.src;
+  },fps);
+  const probe=await page.waitForFunction(v=>v.readingSample,video,{timeout:7500});
+  const sample=await probe.jsonValue();
+  const shouldCap=fps===null ? sample.span<=9/38 : fps===60;
+  if(fps===null)t.diagnostic('Delivered '+(9/sample.span).toFixed(1)+' fps over the reading probe');
+  assert.equal(sample.capped,shouldCap);
+  assert.equal(sample.visible,true);
+  assert.equal(sample.opacity,shouldCap ? '0' : '');
+  assert.equal(sample.paused,false);
+  assert.equal(sample.rate,1);
   await page.mouse.move(460,430);
-  assert.equal(await canvas.count(),0);
-  assert.deepEqual(await video.evaluate(v=>[v.src,v.paused,v.style.opacity]),[src,false,'']);
+  assert.equal(await page.locator('canvas.cp-reading-frame').count(),0);
+  await page.waitForFunction(v=>v.currentTime!==v.readingSample.time,video,{timeout:3000});
+  assert.deepEqual(await video.evaluate(v=>[
+    v===document.querySelector('video.cp-wp-media'),v.src,v.paused,v.style.opacity,v.playbackRate,
+  ]),[true,src,false,'',1]);
 });
 
 test('30 fps imports stay on the original presentation surface',async t=>{
@@ -4011,7 +4097,7 @@ test('v0.2.0 host accepts updated UI sources, keeps choices through sync, rollba
   const cfg=normalizeConfig({language:'zh-CN',themeMode:'dark',motionLevel:'off',
     mascot:{species:'dragon',group:'solo',enabled:true,winter:true}});
   const legacy=structuredClone(cfg);
-  for(const k of ['dotBackground','immersiveTitle','titleStyle','contextCapsule','cacheHitRate','outputTps','cacheScope'])delete legacy[k];
+  for(const k of ['dotBackground','immersiveTitle','titleStyle','contextCapsule','cacheHitRate','outputTps','cacheScope','hideNativeRing'])delete legacy[k];
   for(const k of ['customTeam','lineup','winterPets','snow'])delete legacy.mascot[k];
   // CI can supply an unpacked v0.2.0 ZIP. A plain checkout exercises the
   // same renderer entry points without the newer settings.
@@ -4578,6 +4664,28 @@ test('Wallpaper Engine fits portrait videos on wide screens and releases the bac
   await page.waitForSelector('.we-video-backdrop');
   await page.evaluate(()=>window.__codexPrismEngineMedia.clean());
   assert.equal(await page.locator('.we-video-backdrop,.we-gallery-video').count(),0);
+});
+
+test('Wallpaper Engine keeps the gallery scroll position after a slider change',async t=>{
+  const {controls}=await import('../src/daemon/wallpaper-engine/renderer.mjs');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
+  page.setDefaultTimeout(4000);
+  await page.setViewportSize({width:1080,height:650});
+  await page.evaluate('('+controls.toString()+')({uid:"1",on:false,mode:"eco",audible:false},[{id:"1",kind:"web",title:"Lake",audio:false}])');
+  await page.keyboard.press('Alt+Shift+p');
+  const tab=page.locator('[data-tab=wallpaper]'),main=page.locator('.dock-main');
+  await tab.click();
+  await page.locator('#prism-wallpaper-engine').waitFor();
+  const top=()=>main.evaluate(m=>m.scrollTop);
+  const slider=page.locator('input[data-focus=convOverlay]');
+  await main.evaluate(m=>{m.scrollTop=m.scrollHeight;});
+  const before=await top(),value=await slider.inputValue();
+  assert.ok(before>0);
+  await slider.press('ArrowRight');
+  assert.notEqual(await slider.inputValue(),value);
+  assert.equal(await top(),before);
+  await tab.click();
+  assert.equal(await top(),0);
 });
 
 test('Wallpaper Engine labels Web previews, shows only the cover and cleans up when disabled',async t=>{
@@ -5638,6 +5746,7 @@ test('Usage hides only for the open question, closes details and keeps updates u
   await page.evaluate(()=>{emitReport(0);emitReport(1)});
   await left.locator('.cp-usage-cache b:text-is("60%")').waitFor();
   const bar=left.locator('.cp-usage');
+  await bar.evaluate(b=>{window.cacheText=b.querySelector('.cp-usage-cache b').firstChild});
   await bar.press('Enter');
   const details=page.locator('#codex-prism-cache-details');
   await details.waitFor();
@@ -5653,6 +5762,7 @@ test('Usage hides only for the open question, closes details and keeps updates u
   });
   await left.evaluate(el=>el.querySelector('[data-question-open]').removeAttribute('data-question-open'));
   await left.locator('.cp-usage-cache b:text-is("73%")').waitFor();
+  assert.ok(await bar.evaluate(b=>window.cacheText===b.querySelector('.cp-usage-cache b').firstChild));
   assert.equal(await details.count(),0);
   await left.evaluate(el=>el.querySelector('[data-composer-surface-variant]').setAttribute('data-question-open',''));
   await bar.waitFor({state:'hidden'});
@@ -6305,6 +6415,43 @@ test('Split thread reserves the last line only while pets are present',async t=>
   await hostPatch(page,{mascot:{enabled:true}});
   await page.waitForSelector('.cp-dual-stage');
   assert.equal(await rail.evaluate(el=>el.scrollTop),237);
+});
+
+for(const performanceMode of [true,false])test('cached split threads keep pet identity, ghost state and reading position, lightweight='+performanceMode,async t=>{
+  const page=await fixture(t,{performanceMode,longChat:true,mascot:{enabled:true}},splitThread);
+  await page.setViewportSize({width:1079,height:540});
+  await page.waitForSelector('.cp-dual-stage');
+  await page.evaluate(()=>{
+    window.originalPet=document.querySelector('.cp-dual-stage');
+    const a=document.querySelector('main'),b=a.cloneNode(true);
+    b.querySelector('.cp-dual-stage')?.remove();
+    b.querySelector('[data-cp-stage-parent]')?.removeAttribute('data-cp-stage-parent');
+    a.id='first';b.id='second';a.after(b);
+    for(const n of [a,b]){
+      n.querySelector('[data-thread-user-message-navigation-content]').style.minHeight='1800px';
+      n.hidden=n===a;n.dataset.appShellActivePage=String(n===b);
+    }
+    const rail=b.querySelector('[data-app-action-timeline-scroll]');
+    rail.scrollTop=rail.scrollHeight;
+  });
+  await page.waitForSelector('#second .cp-dual-stage',{timeout:3000});
+  const position=()=>page.locator('main:visible [data-app-action-timeline-scroll]').evaluate(s=>({
+    top:s.scrollTop,bottom:s.scrollHeight-s.clientHeight-s.scrollTop,
+  }));
+  const pinned=await position();
+  assert.ok(pinned.top>0 && pinned.bottom<=1,JSON.stringify(pinned));
+  assert.ok(await page.evaluate(()=>window.originalPet===document.querySelector('#second .cp-dual-stage:not([data-cp-ghost])')));
+  await page.evaluate(()=>{
+    for(const n of document.querySelectorAll('main')){
+      n.hidden=n.id==='second';n.dataset.appShellActivePage=String(!n.hidden);
+    }
+    document.querySelector('#first [data-app-action-timeline-scroll]').scrollTop=237;
+  });
+  await page.waitForSelector('#first .cp-dual-stage[data-cp-ghost]',{timeout:3000});
+  assert.equal((await position()).top,237);
+  assert.ok(await page.evaluate(()=>window.originalPet===document.querySelector('#first .cp-dual-stage')));
+  await page.locator('#first [data-app-action-timeline-scroll]').evaluate(rail=>{rail.scrollTop=rail.scrollHeight});
+  await page.waitForSelector('#first .cp-dual-stage:not([data-cp-ghost])',{timeout:3000});
 });
 
 test('Split thread ripples follow the chat column and drift after pointer activity settles',async t=>{

@@ -1,8 +1,10 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Keep usage aligned during composer resize. */
 /* Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.4.1. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
@@ -1017,7 +1019,9 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     }
     if(!bar?.isConnected){unmount();build();}
     const put=(field,value)=>{
-      if(field && field.textContent!==value)field.textContent=value;
+      if(!field || field.textContent===value)return;
+      if(field.childNodes.length===1 && field.firstChild.nodeType===3)field.firstChild.data=value;
+      else field.textContent=value;
     };
     const active=view||locate();
     const thread=displayed?.thread||active?.thread;
@@ -1414,7 +1418,7 @@ function mountComposerControls(onPicker,windowStats,primary) {
     changes.observe(box,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-describedby','aria-label','aria-expanded','data-visible-attachments','data-composer-layout','data-composer-input-layout','data-rich-text-layout']});
     resize.observe(box);
     box.addEventListener('focusin',focus);
-    update();
+    if(config.performanceMode)schedule();else update();
   }
   return {apply,scrollHold,destroy:release,turnChanged:usageBar.invalidate,checkView:usageBar.checkView};
 }

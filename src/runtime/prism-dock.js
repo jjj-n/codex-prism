@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-26 by jayjay9191. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
 /* Codex Prism Dock · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Port of the RMvdesi/obsidian-prism drawer, adapted to Codex window controls. */
@@ -222,9 +223,9 @@ function mountPrismDock() {
     if (!views[id] || config.hiddenTabs.includes(id) || confirmNode) return;
     const changed=activeTab!==id;
     activeTab=id;
+    main.scrollTop=0;
     render(true);
     requestEngineGallery();
-    main.scrollTop=0;
     rail.querySelector('.is-active')?.focus({preventScroll:true});
     if (changed && moving()) main.animate([{opacity:.3,translate:'0 5px'},{opacity:1,translate:'0 0'}],
       {duration:200,easing:'cubic-bezier(.2,.8,.25,1)'});
@@ -267,8 +268,14 @@ function mountPrismDock() {
     rail.replaceChildren(top,bottom);
     const content=views[activeTab](ui);
     if (!config.enabled && activeTab!=='system') content.unshift(button('upload',text('已暂停 · 点击恢复','Paused · Enable Prism'),()=>patchConfig({enabled:true})));
+    const engine=scroll>0 && activeTab==='wallpaper' && main.querySelector('#prism-wallpaper-engine');
     main.replaceChildren(...content);
     main.scrollTop=scroll;
+    // Wallpaper Engine puts its card back in a mutation observer. The shorter
+    // gallery can clamp the scroll position until that card is back.
+    if (engine && main.scrollTop<scroll) queueMicrotask(()=>{
+      if (engine.isConnected) main.scrollTop=scroll;
+    });
     if (focus) {
       const target=[...shadow.querySelectorAll('[data-focus]')].find(x=>x.dataset.focus===focus);
       (target || panel).focus({preventScroll:true});

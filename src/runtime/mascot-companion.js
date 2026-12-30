@@ -1,3 +1,6 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by XiGuaOhh. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · 2026-12-14
@@ -218,6 +221,13 @@ function mountMascotCompanion() {
     setAttr(stage,'data-cp-resting',hold?'':null);
     rig.rest(hold);
   }
+  function attachStage(rail){
+    // Preserve the bottom only for readers already following the last turn.
+    const pinned=rail?.clientHeight>0 && atBottom(rail);
+    anchor.append(stage);
+    rig?.resume();
+    if(pinned && !atBottom(rail)) rail.scrollTop=rail.scrollHeight;
+  }
   function apply(composer, task, activity, demo=false, turn=null) {
     const pet = config.mascot;
     const target = composer?.parentElement;
@@ -251,16 +261,18 @@ function mountMascotCompanion() {
     }
     const rail=target.closest('[data-thread-scroll-footer]')?.closest('[data-app-action-timeline-scroll]') || null;
     if (stage.parentElement !== target) {
-      anchor?.removeAttribute('data-cp-stage-parent');
+      // Reuse the rig in either mode, but leave old transcript observers behind.
+      if(anchor){
+        clearPlacement();
+        cancelAnimationFrame(placementFrame);
+        stage.removeAttribute('data-cp-placing');
+        anchor.removeAttribute('data-cp-stage-parent');
+      }
       anchor = target;
       clearTimeout(previewTimer);
       preview = null;
       if (getComputedStyle(anchor).position === 'static') anchor.setAttribute('data-cp-stage-parent', '');
-      // Preserve the bottom only for readers already following the last turn.
-      const pinned=rail?.clientHeight>0 && atBottom(rail);
-      anchor.append(stage);
-      rig?.resume();
-      if(pinned && !atBottom(rail)) rail.scrollTop=rail.scrollHeight;
+      attachStage(rail);
     }
     followTranscript(rail);
     followMessages(turn);

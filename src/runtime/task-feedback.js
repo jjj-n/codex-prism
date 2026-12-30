@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only
  * One passive view of the current turn. No click handlers on the app's
@@ -267,7 +268,11 @@ function mountTaskFeedback(away) {
     clearTimeout(clockTimer);clockTimer=0;
     if(!clock)return;
     const elapsed=Math.max(0,taskNow()-started),secs=Math.floor(elapsed/1000);
-    clock.textContent=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
+    const value=Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
+    // Preserve the text node. Replacing it invalidates the surrounding document.
+    if(clock.firstChild?.nodeType===3) {
+      if(clock.firstChild.data!==value)clock.firstChild.data=value;
+    } else clock.textContent=value;
     if(running && !doc.hidden)clockTimer=setTimeout(tick,Math.ceil(1000-elapsed%1000));
   }
   function updateIsland(state) {
@@ -292,10 +297,12 @@ function mountTaskFeedback(away) {
       chip=el('div','cp-task-island',glyph,label,meta,clock);
       chip.setAttribute('role','status');
       chip.id='codex-prism-task-island';
-      doc.body.append(chip);
-      bar=[...doc.querySelectorAll('[data-app-shell-titlebar]')].find(n=>n.offsetWidth);
+      // Measure before mounting. The existing ResizeObserver positions the chip
+      // after layout, before the first paint, without a second forced reflow.
+      const candidates=[...doc.querySelectorAll('[data-app-shell-titlebar]')].filter(n=>!inactiveSurface(n));
+      bar=candidates.length===1 ? candidates[0] : candidates.find(n=>n.offsetWidth);
       size.observe(pane);if(bar)size.observe(bar);
-      position();
+      doc.body.append(chip);
     }
     if(running && !clockTimer)tick();
     const key=[kind,files,test,!!demo,config.language,de.lang,moving()].join(':');

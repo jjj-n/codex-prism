@@ -12,6 +12,12 @@ Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`) adapted cleanly for
 OpenAI Codex Desktop (Windows MSIX / Electron) starting on 2026-12-14.
 
 Notice of Modification (GPL-3.0 Section 5(a)):
+  - 2026-12-29 (v0.4.8) Integrated cached chat switching improvements and
+    regression coverage by stone1524 (#24). Preserved task updates during
+    sidebar scrolling and reading position when moving pets.
+  - 2026-12-27 (v0.4.7) Integrated the wallpaper gallery scroll fix and
+    regression test by jayjay9191 (#23) and high-frame-rate video import
+    tests by jjj-n (#22).
   - 2026-12-25 (v0.4.6) Integrated steering message avoidance for pets and
     streaming layout optimizations by jjj-n (#20).
   - 2026-12-24 (v0.4.5) Aligned native Markdown text with Prism and Mist bubbles.

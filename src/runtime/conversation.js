@@ -1,3 +1,6 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by XiGuaOhh. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-23 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for v0.3.11. */
@@ -436,6 +439,9 @@ function mountConversation() {
       (visible.length>1 && visible.includes(composer) ? composer : visible.at(-1));
     const main = next?.closest('[data-app-shell-main-surface],main') || next?.closest('[data-app-shell-main-pane]');
     const same = next && composer === next;
+    // Read native task controls while the new page's layout is clean, before
+    // removing the old optical layers. Long chats use the synced tail below.
+    const incoming=!same && next && config.performanceMode && !config.longChat ? tasks.read(next,main,null) : null;
     pendingScan=false;
     if (composer !== next) { endTyping(); endScroll(); releaseRim(); composer = next; rimDirty=true;pickerOpen=false; }
     if (pane !== main) {
@@ -453,8 +459,9 @@ function mountConversation() {
     for (const el of targets) if (!observed.has(el)) { observed.add(el); resize.observe(el); }
     home = !!composer && !composer.closest('[data-composer-placement="thread"],[data-thread-find-composer],[data-thread-scroll-footer]');
     heat.place(home ? composer : null,pane);
-    if(historyWindow.sync(pane)) rimDirty=true;
-    const task=tasks.read(composer,pane,historyWindow.last());
+    const activePage=taskPage(composer,pane);
+    if(historyWindow.sync(activePage && pane?.contains(activePage) ? activePage : pane)) rimDirty=true;
+    const task=incoming || tasks.read(composer,pane,historyWindow.last());
     const running=task.busy;
     const finished = same && streaming && !running;
     const start = same && !streaming && running;
@@ -475,8 +482,28 @@ function mountConversation() {
     }
     if (!moving()) for (const anim of active) anim.cancel();
   }
+  // A cached page switch can replace the composer, header and history in
+  // different commits. Reconcile only the final page after the host has painted.
+  let switchFrame=0;
+  function cancelSwitch(){
+    cancelAnimationFrame(switchFrame);
+    switchFrame=0;
+  }
+  function stageSwitch(){
+    cancelSwitch();
+    cancelAnimationFrame(rescanId);rescanId=0;
+    historyWindow.dirty();rimDirty=true;
+    switchFrame=requestAnimationFrame(()=>{
+      switchFrame=0;
+      if(disposed || sleeping)return;
+      // A wheel event can arrive between frames while the old composer is
+      // still connected but hidden. Commit the switch even during scrolling.
+      rescanId=requestAnimationFrame(scan);
+      dock?.schedulePosition();
+    });
+  }
   function scheduleScan() {
-    if (sleeping) return;
+    if (sleeping || switchFrame) return;
     if (scrolled && composer?.isConnected) {pendingScan=true;return;}
     if (!rescanId && !disposed) rescanId = requestAnimationFrame(scan);
   }
@@ -494,6 +521,16 @@ function mountConversation() {
   }
   const observer = new MutationObserver(changes => {
     if (disposed || !config.enabled) return;
+    if(config.performanceMode && !sleeping && !doc.hidden && changes.some(c=>
+        c.attributeName==='data-app-shell-active-page' ||
+        (c.attributeName==='data-app-action-sidebar-thread-selected' &&
+         c.target.getAttribute(c.attributeName)==='true'))){
+      endScroll();
+      controls.turnChanged();
+      stageSwitch();
+      return;
+    }
+    if(switchFrame)return;
     const details = needsTaskDetails();
     const added = details ? watchWithDetails : watchFor;
     const removed = details ? removedWithDetails : taskApproval;
@@ -626,6 +663,7 @@ function mountConversation() {
   listen(win,'blur',focusBudget);
   listen(win,'focus',()=>{focusBudget();scheduleScan();});
   function release() {
+    cancelSwitch();
     cancelAnimationFrame(rescanId);rescanId=0;
     endTyping(); clearTimeout(idleTimer);idleTimer=holdUntil=0;endScroll();
     resize.disconnect();observed.clear();observer.disconnect();
@@ -638,6 +676,7 @@ function mountConversation() {
     composer=pane=null;streaming=pickerOpen=pendingScan=false;finishAt=0;
   }
   function refresh() {
+    cancelSwitch();
     readingClock.apply();
     if (!config.enabled || (!config.inputPriority && !config.adaptiveFps)) endTyping();
     focusBudget();

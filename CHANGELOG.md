@@ -1,5 +1,51 @@
 # 更新日志 · Changelog
 
+## [v0.4.8](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.8) · 2026-12-29
+
+### 轻量模式下的会话切换
+
+- 在已打开的对话间切换时，Prism 会合并连续的界面更新，复用桌宠和画布。任务计时器和用量胶囊只在数值变化时更新文字。
+- 切换后立即滚动侧栏，任务状态和桌宠也会跟随当前对话，无需等到滚动停止。
+- 切回长对话时，原本在底部就继续贴底。正在翻看历史消息时，保留阅读位置。
+
+感谢 [@stone1524](https://github.com/stone1524) 在 [#24](https://github.com/XiGuaOhh/codex-prism/pull/24) 中贡献会话切换优化和回归测试。
+
+**更新方式**　v0.2.0 至 v0.4.7 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，无需重装。轻量模式可在「动效」中开启，更新会保留原来的开关设置。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.8/Codex-Prism-v0.4.8-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.8/Codex-Prism-v0.4.8-Linux.tar.gz)
+
+### Switching chats in Lightweight Prism
+
+- When you switch between cached chats, Prism groups consecutive updates and reuses the pet stage and its canvases. The task clock and usage indicators update their text only when values change.
+- The task status and pets follow the active chat even if you start scrolling the sidebar immediately after switching.
+- Long chats stay at the bottom if you were following the latest reply. If you were reading earlier messages, you keep your place.
+
+Thanks to [@stone1524](https://github.com/stone1524) for the rendering improvements and regression test in [#24](https://github.com/XiGuaOhh/codex-prism/pull/24).
+
+**Update**　On v0.2.0 through v0.4.7, use **Alt + Shift + P → System → Live UI updates → Check for updates**. You can enable Lightweight Prism under Motion. The update keeps your current settings.
+
+## [v0.4.7](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.7) · 2026-12-27
+
+### 调整壁纸参数时保持滚动位置
+
+- 壁纸页显示 Wallpaper Engine 卡片时，拖动滑块或用方向键微调，面板都会停在原来的位置。可以连续调整底色遮罩、景深模糊、面板浓度、气泡浓度和对话蒙版。
+- 再次点击「壁纸」页签仍可回到顶部。
+
+感谢 [@jayjay9191](https://github.com/XiGuaOhh/codex-prism/pull/23) 修复滚动跳动并补充回归测试，感谢 [@jjj-n](https://github.com/XiGuaOhh/codex-prism/pull/22) 为高帧率视频导入补充限帧与原生播放测试。本次未改动视频播放逻辑。
+
+**更新方式**　v0.2.0 至 v0.4.6 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，按提示应用即可，无需重装。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.7/Codex-Prism-v0.4.7-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.7/Codex-Prism-v0.4.7-Linux.tar.gz)
+
+### Wallpaper sliders keep your place in the gallery
+
+- When the Wallpaper Engine card is present, the gallery stays in place as you drag a slider or use the arrow keys. You can adjust tint, blur, panel opacity, bubble opacity and the chat mask in succession.
+- Click the Gallery tab again to return to the top.
+
+Thanks to [@jayjay9191](https://github.com/XiGuaOhh/codex-prism/pull/23) for the scroll fix and regression test, and to [@jjj-n](https://github.com/XiGuaOhh/codex-prism/pull/22) for covering both capped and native playback of high-frame-rate video imports. Video playback behavior is unchanged.
+
+**Update**　On v0.2.0 through v0.4.6, use **Alt + Shift + P → System → Live UI updates → Check for updates**. No reinstall is needed.
+
 ## [v0.4.6](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.6) · 2026-12-25
 
 ### 桌宠自动避让追加指令
