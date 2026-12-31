@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
@@ -2213,6 +2214,41 @@ test('usage waits for a stable thread ID to match when a fork shares the visible
     document.querySelector('aside div').dataset.appActionSidebarThreadId='local:11111111-1111-4111-8111-111111111111';
   });
   await page.waitForSelector('.cp-usage-cache b:text-is("—")',{state:'attached'});
+});
+
+test('Persistent usage survives wake with a local-prefixed durable row and stays separate from local usage',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(4000);
+  await page.evaluate(()=>{
+    const id='11111111-1111-4111-8111-111111111111',key='22222222-2222-4222-8222-222222222222';
+    const row=document.querySelector('aside div');
+    row.dataset.appActionSidebarThreadId='local:'+id;
+    row.dataset.appActionSidebarThreadHostId='durable';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    let tick=1000;
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>tick});
+    report({id,key,hostId:'durable',cached:740,total:100});
+    tick+=1000;
+    report({id,key,hostId:'durable',cached:740,total:160});
+    report({id,key,hostId:'local',cached:810,total:400});
+  });
+  const check=async()=>{
+    await page.waitForSelector('.cp-usage-speed b:text-is("60.0")');
+    assert.equal(await page.locator('.cp-usage-cache b').innerText(),'74%');
+  };
+  await check();
+  for(const value of [true,false])await page.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },value);
+  await check();
+  const select=host=>page.evaluate(h=>{document.querySelector('aside div').dataset.appActionSidebarThreadHostId=h;},host);
+  await select('local');
+  await page.waitForSelector('.cp-usage-cache b:text-is("81%")');
+  await select('durable');
+  await check();
 });
 
 test('shared usage cannot claim a remote selection or an ambiguous detached view',async t=>{

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
@@ -76,6 +77,9 @@ const taskKey=node=>node?.dataset.contentSearchTurnKey || node?.dataset.turnId;
 const taskUUID=id=>/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id);
 function taskThread(host,id){
   if(!id)return '';
+  // Persistent sidebar rows can carry local:<uuid> on the durable host.
+  // Usage notifications carry the bare UUID. Keep the actual host in the key.
+  if(host==='durable' && id.startsWith('local:') && taskUUID(id.slice(6)))id=id.slice(6);
   const prefix=(host||'local')+':';
   return id.startsWith(prefix)?id:prefix+id;
 }
