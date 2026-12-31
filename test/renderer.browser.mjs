@@ -6026,6 +6026,125 @@ test('Usage hides only for the open question, closes details and keeps updates u
   assert.equal(await left.locator('.cp-usage-cache b').innerText(),'73%');
 });
 
+test('Persistent native readings need a verified owner and cannot override fresh reports',async t=>{
+  const page=await usageFixture(t,{localMetrics:true});
+  page.setDefaultTimeout(4000);
+  await page.evaluate(()=>{
+    const id='11111111-1111-4111-8111-111111111111',key='22222222-2222-4222-8222-222222222222';
+    const sibling='33333333-1111-4111-8111-111111111111';
+    const box=document.querySelector('[data-composer-surface-variant]');
+    const row=document.querySelector('aside div');
+    row.dataset.appActionSidebarThreadHostId='durable';
+    row.dataset.appActionSidebarThreadId='local:'+id;
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    const owner=conversationId=>({memoizedProps:{hostId:'durable',conversationId}});
+    box.__reactFiber$test=owner(sibling);
+    node.__reactFiber$test=owner(id);
+    const ring=document.querySelector('#ring');
+    const usage={modelContextWindow:10000,total:{inputTokens:8000,outputTokens:1000,cachedInputTokens:7200,totalTokens:9000},
+      last:{inputTokens:6000,outputTokens:300,cachedInputTokens:4800,totalTokens:6300}};
+    ring.__reactFiber$test={memoizedState:{memoizedState:[{last:usage}]}};
+    window.confirmOwner=()=>{
+      box.__reactFiber$test=owner(id);
+      window.dispatchEvent(new Event('focus'));
+    };
+    window.pushFresh=()=>report({id,key,hostId:'durable',cached:760,total:1400,sessionInput:10000,sessionCached:8600});
+  });
+  await page.waitForTimeout(250);
+  assert.ok(await page.locator('.cp-usage-cache').isHidden());
+  await page.evaluate(()=>confirmOwner());
+  await page.waitForSelector('.cp-usage-cache b:text-is("90%")');
+  assert.ok(await page.locator('.cp-usage-speed').isHidden());
+  await page.evaluate(()=>pushFresh());
+  await page.waitForSelector('.cp-usage-cache b:text-is("86%")');
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('.cp-usage-cache b').textContent(),'86%');
+});
+
+test('Persistent journal reopens exact numeric readings only, deduplicates completion and respects opt-out',async t=>{
+  const ctx=await browser.newContext();
+  t.after(()=>ctx.close());
+  await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:html}));
+  const page=await ctx.newPage();
+  page.setDefaultTimeout(5000);
+  const open=async localMetrics=>{
+    await page.goto('https://prism.invalid/index.html');
+    const source=compileRuntimeBundle({localMetrics,outputTps:true,cacheHitRate:true,language:'zh-CN',motionLevel:'off',mascot:{enabled:false}}).script;
+    await page.evaluate(src=>{
+      const id='11111111-1111-4111-8111-111111111111';
+      const key=n=>String(n).padStart(8,'0')+'-2222-4222-8222-222222222222';
+      window.testId=id;window.testKey=key;
+      document.querySelector('aside').innerHTML='<div data-app-action-sidebar-thread-id="local:'+id+'" data-app-action-sidebar-thread-selected="true" data-app-action-sidebar-thread-host-id="durable"></div>';
+      const node=document.createElement('article');
+      document.querySelector('main').append(node);
+      window.pick=n=>{node.dataset.contentSearchTurnKey=key(n);window.dispatchEvent(new Event('focus'))};
+      pick(1);
+      const box=document.querySelector('[data-composer-surface-variant]');
+      box.insertAdjacentHTML('beforeend','<div data-composer-body style="display:flex;justify-content:space-between;height:36px"><div data-composer-leading-controls><button>Attach</button></div><div data-composer-trailing-controls><span aria-label="Context usage: 63%"><svg><circle stroke-dasharray="15 4"/></svg></span><button data-selected-reasoning-effort>Model</button></div></div>');
+      window.__codexPrismHostCall=()=>{};
+      Function('location',src)({protocol:'app:',host:'-',pathname:'/index.html',search:''});
+      window.emit=(n,method,extra={})=>window.dispatchEvent(new MessageEvent('message',{source:window,origin:location.origin,
+        data:{type:'mcp-notification',method,hostId:'durable',params:{threadId:id,turnId:key(n),...extra}}}));
+      window.send=(n,finish=true)=>{
+        const startedAtMs=Date.now()-4000;
+        emit(n,'turn/started',{turn:{id:key(n),startedAtMs}});
+        emit(n,'item/started',{item:{type:'agentMessage',id:'secret-message',phase:'final_answer'},startedAtMs:startedAtMs+1700});
+        const total={inputTokens:1000*n,cachedInputTokens:740*n,outputTokens:100*n,totalTokens:1100*n,reasoningOutputTokens:4*n};
+        const usage={tokenUsage:{total,last:{inputTokens:1000,cachedInputTokens:740,outputTokens:100,totalTokens:1100},modelContextWindow:8000}};
+        emit(n,'thread/tokenUsage/updated',usage);
+        emit(n,'thread/tokenUsage/updated',usage);
+        emit(n,'item/completed',{item:{type:'agentMessage',id:'secret-message',phase:'final_answer'},completedAtMs:startedAtMs+3700,contentTokenCount:110});
+        if(finish)for(let i=0;i<2;i++)emit(n,'turn/completed',{turn:{id:key(n),durationMs:4000}});
+      };
+      window.records=async()=>{
+        const names=await indexedDB.databases();
+        if(!names.some(d=>d.name==='codex-prism-usage-v1'))return [];
+        return new Promise((resolve,reject)=>{
+          const req=indexedDB.open('codex-prism-usage-v1');
+          req.onerror=()=>reject(req.error);
+          req.onsuccess=()=>{
+            const db=req.result,read=db.transaction('threads').objectStore('threads').getAll();
+            read.onsuccess=()=>resolve(read.result);
+            db.close();
+          };
+        });
+      };
+    },source);
+    await page.waitForSelector('.cp-usage',{state:'attached'});
+  };
+  await open(true);
+  await page.evaluate(()=>send(1));
+  await page.waitForSelector('.cp-usage-speed b:text-is("55.0")');
+  await page.waitForFunction(async()=>(await records())[0]?.rows.length===1);
+  await open(true);
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")');
+  assert.equal(await page.locator('.cp-usage-speed b').innerText(),'55.0');
+  assert.equal(await page.locator('.cp-usage-ttft strong').innerText(),'1.7s');
+  await page.evaluate(()=>{pick(2);for(let n=2;n<=21;n++)send(n);send(22,false);});
+  await page.waitForFunction(async()=>(await records())[0]?.rows.length===20);
+  await page.waitForTimeout(200);
+  const data=await page.evaluate(()=>records());
+  assert.equal(data.length,1);
+  assert.equal(data[0].rows.length,20);
+  assert.doesNotMatch(JSON.stringify(data),/secret-message|11111111-1111|2222-4222|durable/);
+  await open(true);
+  await page.waitForTimeout(250);
+  assert.ok(await page.locator('.cp-usage-cache').isHidden());
+  await page.evaluate(()=>pick(21));
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")');
+  await open(false);
+  await page.evaluate(()=>pick(21));
+  await page.waitForTimeout(250);
+  assert.ok(await page.locator('.cp-usage-cache').isHidden());
+  await page.evaluate(()=>{pick(22);send(22)});
+  await page.waitForSelector('.cp-usage-speed b:text-is("55.0")');
+  await page.waitForTimeout(250);
+  assert.deepEqual(await page.evaluate(()=>records()),data);
+});
+
 test('Persistent TTFT ignores a paginated tail and recomputes when the start is loaded',async t=>{
   const page=await usageFixture(t,{localMetrics:true,contextCapsule:false});
   page.setDefaultTimeout(3500);

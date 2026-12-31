@@ -1,3 +1,4 @@
+<!-- Codex Prism · GPL-3.0-only · Modified 2026-12-31 by jjj-n. -->
 <!-- Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. -->
 <!-- Codex Prism · GPL-3.0-only · Local modification 2026-12-28 · Turn metrics and output split. -->
 <div align="center">
@@ -164,7 +165,11 @@ Speed, TTFT and cache values keep their appearance across turns and retries. Eac
 
 **New installations of this custom build enable local metrics by default.** Existing profiles keep their preference. Turning local metrics off persists across restarts, other settings changes and appearance resets. Older profiles with no preference and unreadable profiles keep local reads off.
 
-With either setting, Prism keeps readings for up to 256 conversations in window memory. It matches background reports by host, conversation and turn before displaying them in the corresponding chat. With local metrics off, only events received by the window can supply usage counts. Missing historical reports cannot be recovered from disk.
+Prism matches reports by host, thread and turn. It updates cumulative counters in place, keeping up to 20 turns per conversation for 256 conversations in memory. Only the durable host treats a sidebar `local:<uuid>` as the corresponding bare UUID. Local chats and forks remain separate.
+
+Local metrics also controls saving and restoring completed local and Persistent turns. Once a turn completes and usage arrives, the Codex profile's IndexedDB (`codex-prism-usage-v1`) keeps numeric readings under hashed host/thread/turn keys, with the same limits as memory. Late reports update the same record. No raw identifiers, titles, messages or tool output are saved. Turning off local metrics suspends access to the database and leaves saved records in place. Window events still work when storage is off or unavailable.
+
+For Persistent chats with missing reports, the verified composer's native context gauge can supply session and latest request counts, cache rates and context. Its snapshot has no turn ID, so it cannot establish a generation speed or turn delta. First reply timing supplies an estimated TTFT when available.
 
 When enabled, the existing daemon uses Node's built-in SQLite to locate the active local rollout via a read-only lookup in `state_5.sqlite`. It starts with the last 4 MiB of JSONL and reads back up to 16 MiB in total if the turn start or preceding cumulative snapshot is missing. Subsequent reads process appended records. Records may contain chat text. Only numeric metrics and lookup state remain in memory. No chat text is logged, uploaded or sent to the renderer. Turning this off stops reads and releases the cache.
 

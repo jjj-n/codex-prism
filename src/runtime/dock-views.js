@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-21 by XiGuaOhh for Wallpaper Engine support. */
 /* Codex Prism Dock · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
@@ -224,7 +225,7 @@ function appearanceView(ui) {
         ['session',text('会话累计','Session')],['request',text('本次请求','Latest request')]],
         config.cacheScope,cacheScope=>patchConfig({cacheScope}),'wide'),
       usageToggle('outputTps',text('输出速度 · TPS','Output speed · TPS'),text('默认按用量更新间隔计算速度，含等待时间。缺少官方 TTFT 时按首条回复的开始时间估算。','Speed between usage reports includes waits. Until official TTFT is available, the first reply time provides an estimate.')),
-      usageToggle('localMetrics',text('本地增强统计','Local metrics'),text('仅本机。关闭后停止读取会话文件。','Local only. Turning this off stops reading session files.')),
+      usageToggle('localMetrics',text('本地增强统计','Local metrics'),text('仅本机。读取本地记录并保存最近 256 个会话各 20 轮统计。关闭后仅用窗口事件，暂停读写。','Local only. Reads session files and keeps up to 20 turns per chat for 256 chats. Turn off to use window events only.')),
       note(text('新安装默认开启。读取当前会话的本地索引与记录，补充官方 TTFT、回复速度和本轮用量。仅保留统计数据，不上传。手动关闭后保持关闭。','On for new installs. Reads local session records for TTFT, reply speed and turn totals. Only metrics are retained. Nothing is uploaded. Turning this off keeps it off.')),
       note(text('悬停胶囊或用 Tab 聚焦查看详情，按 Esc 收起。','Hover or focus the capsule for details. Press Esc to close.'))),
     calendarSettings(ui),

@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
@@ -38,11 +39,159 @@ const usageShort=n=>n==null?'—':n>=1e6?+(n/1e6).toFixed(2)+'M':n>=1000?+(n/100
 const usageNumber=n=>n==null?'—':n.toLocaleString('en-US');
 const usageTime=n=>n==null?'—':n<1000?Math.round(n)+'ms':(n/1000).toFixed(2)+'s';
 
-function localConversation(node){
+// Numeric, per-window history. Keep the newest 20 turns per host-qualified
+// conversation. Disk reads require both IDs, never a guess from recency.
+function createUsageJournal(){
+  const threads=new Map(),limit=256,depth=20;
+  let opening,epoch=0,enabled=false;
+  const eligible=thread=>/^(local|durable):/.test(thread) && taskUUID(thread.split(':')[1]) &&
+    thread.indexOf(':')===thread.lastIndexOf(':');
+  const active=version=>version===epoch && enabled && !disposed && config.localMetrics && config.enabled;
+  function configure(on){
+    if(enabled===on)return;
+    enabled=on;
+    epoch++;
+    if(opening)opening.then(db=>db.close(),()=>{});
+    opening=null;
+  }
+  function database(){
+    return opening??=new Promise((resolve,reject)=>{
+      const req=win.indexedDB.open('codex-prism-usage-v1',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore('threads').createIndex('updated','updated');
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>resolve(req.result);
+    });
+  }
+  async function digest(id){
+    const data=new TextEncoder().encode('codex-prism-usage-v1/'+id);
+    const bytes=await win.crypto.subtle.digest('SHA-256',data);
+    return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+  }
+  // Whitelist counts and timing values in both directions. Never store raw
+  // events, message IDs, sidebar titles, DOM references or lookup keys.
+  const fields=['input','cached','output','reasoning','total','written'];
+  function numbers(row){
+    const result={};
+    for(const key of ['totals','last','round']){
+      if(row?.[key])result[key]=Object.fromEntries(fields.map(f=>[f,usageCount(row[key][f])]));
+    }
+    for(const key of ['capacity','duration','ttft','estimate','messageMs','messageTokens','reports']){
+      if(usageCount(row?.[key])!=null)result[key]=row[key];
+    }
+    if(Number.isFinite(row?.speed) && row.speed>0)result.speed=row.speed;
+    return result;
+  }
+  async function access(thread,turn,write,version){
+    const [owner,key,db]=await Promise.all([digest(thread),digest(thread+'/'+turn),database()]);
+    if(!active(version))return;
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('threads',write?'readwrite':'readonly');
+      const store=tx.objectStore('threads'),req=store.get(owner);
+      let value;
+      tx.onabort=()=>reject(tx.error);
+      tx.oncomplete=()=>resolve(value);
+      req.onsuccess=()=>{
+        const rows=Array.isArray(req.result?.rows)?req.result.rows.slice(-depth):[];
+        const prev=rows.find(x=>x?.key===key);
+        if(!write){
+          if(prev)value=numbers(prev);
+          return;
+        }
+        if(!active(version) || prev?.totals?.total>write.totals?.total)return;
+        // One transaction also serializes writes from detached windows.
+        const row={key,...numbers(prev),...write};
+        if(prev && JSON.stringify(row)===JSON.stringify(prev))return;
+        const keep=rows.filter(x=>x?.key!==key).slice(1-depth);
+        store.put({updated:Date.now(),rows:[...keep,row]},owner);
+        const count=store.count();
+        count.onsuccess=()=>{
+          let excess=count.result-limit;
+          if(excess<=0)return;
+          const cursor=store.index('updated').openKeyCursor();
+          cursor.onsuccess=()=>{
+            const current=cursor.result;
+            if(!current)return;
+            if(current.primaryKey!==owner){store.delete(current.primaryKey);excess--;}
+            if(excess>0)current.continue();
+          };
+        };
+      };
+    });
+  }
+  function get(thread,turn){return threads.get(thread)?.get(turn);}
+  function record(thread,turn,report,clock,done=false){
+    if(!eligible(thread)||!taskUUID(turn))return;
+    const rows=threads.get(thread)??new Map();
+    let row=rows.get(turn);
+    if(!row){
+      row={};
+      rows.set(turn,row);
+      if(rows.size>depth)rows.delete(rows.keys().next().value);
+    }
+    threads.delete(thread);threads.set(thread,rows);
+    if(threads.size>limit)threads.delete(threads.keys().next().value);
+    if(report?.turn===turn){
+      if(row.totals?.total>report.totals?.total)return;
+      const advanced=report.totals?.total!=null && report.totals.total!==row.totals?.total;
+      if(advanced)row.reports=(row.reports||0)+1;
+      Object.assign(row,numbers(report));
+    }
+    if(clock?.key===turn){
+      if(clock.ms!=null)row[clock.official?'ttft':'estimate']=Math.round(clock.ms);
+      if(clock.messageMs>0 && clock.messageTokens!=null){
+        row.messageMs=clock.messageMs;row.messageTokens=clock.messageTokens;
+      }
+    }
+    if(done)row.finished=true;
+    // Completion may lead the last counters. Reconcile a late report and
+    // suppress repeated completion notifications with identical readings.
+    if(!row.finished || !active(epoch) || !row.totals || !(row.totals.total>0 || row.totals.input>0))return;
+    const entry=numbers(row),signature=JSON.stringify(entry);
+    if(row.signature===signature)return;
+    row.signature=signature;
+    access(thread,turn,entry,epoch).catch(()=>{row.signature=null;});
+  }
+  function restore(thread,turn,receive){
+    if(!active(epoch)||!eligible(thread)||!taskUUID(turn))return;
+    const version=epoch;
+    access(thread,turn,null,version).then(row=>{
+      if(active(version) && row?.totals)receive(row);
+    }).catch(()=>{}); // Private windows may deny storage. Live readings still work.
+  }
+  return {get,record,restore,configure};
+}
+
+// Durable threads have no local rollout. Read a numeric snapshot from the
+// native gauge only when the editor belongs to this exact conversation.
+// A snapshot has no turn ID and cannot establish turn totals or a speed.
+function nativeDurableUsage(v,box,meter){
+  if(!meter || !box.contains(meter) || conversationOwner(box)!==v.thread)return;
+  try{
+    let fiber=meter[Object.keys(meter).find(k=>k.startsWith('__reactFiber'))];
+    const label=meter.getAttribute('aria-label')?.match(/(\d{1,3}(?:[.,]\d+)?)\s*[%％]/);
+    for(let i=0;fiber && i<24;i++,fiber=fiber.return){
+      let hook=fiber.memoizedState;
+      for(let j=0;hook && j<40;j++,hook=hook.next){
+        const usage=hook.memoizedState?.[0]?.last;
+        const capacity=usageCount(usage?.modelContextWindow);
+        if(!capacity || !usage?.last || !usage.total)continue;
+        const last=usageNumbers(usage.last),totals=usageNumbers(usage.total);
+        if(!(last.total>0 && totals.total>=last.total && totals.input>0 && last.input>0) ||
+           last.input>totals.input || last.cached>last.input || totals.cached>totals.input)continue;
+        const context=Math.min(100,100*last.total/capacity);
+        if(label && Math.abs(Number(label[1].replace(',','.'))-context)>1)continue;
+        return {totals,last,capacity,context,native:true};
+      }
+    }
+  }catch{} // The renderer may change its private layout.
+}
+
+function conversationOwner(node){
   let fiber=node?.[Object.keys(node||{}).find(k=>k.startsWith('__reactFiber'))];
   for(let i=0;fiber && i<64;i++,fiber=fiber.return){
     const p=fiber.memoizedProps;
-    if(p?.hostId==='local' && taskUUID(p.conversationId))return 'local:'+p.conversationId;
+    if((p?.hostId==='local' || p?.hostId==='durable') && taskUUID(p.conversationId))
+      return taskThread(p.hostId,p.conversationId);
   }
   return '';
 }
@@ -140,6 +289,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
   // The primary receiver survives unmounts and deep sleep. A newly opened
   // side pane starts with the window's numeric samples, never its DOM or local data.
   const samples=map=>primary?map:new Map(Array.from(map,([k,v])=>[k,{...v}]));
+  const {journal}=windowStats;
   const history=samples(windowStats.history), previews=new Map(), timings=samples(windowStats.timings);
   if(primary)listen(win,'message',onUsage);
   function remember(map,thread,reading){
@@ -212,6 +362,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     identity.disconnect();
     stopHydration();
     sample=view=displayed=null;
+    clearRestored();
     metrics={};
     for(const field of Object.values(fields||{})){
       if(field.textContent!=='—')field.textContent='—';
@@ -242,11 +393,14 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     if(side){
       // A tab can replace its transcript before committing a new editor.
       // Never pair two different local owners during that handoff.
-      const editor=localConversation(box),turn=localConversation(node);
+      const editor=conversationOwner(box),turn=conversationOwner(node);
       next.conflict=!!(editor && turn && editor!==turn);
       next.thread=turn||editor;
+    }else if(next.uuid && next.thread.startsWith('durable:')){
+      const turn=conversationOwner(node),editor=conversationOwner(box);
+      next.conflict=!!((turn && turn!==next.thread) || (editor && editor!==next.thread));
     }else if(next.uuid && (!next.thread || next.thread.startsWith('local:'))){
-      const owner=localConversation(node);
+      const owner=conversationOwner(node);
       if(next.thread && taskUUID(next.thread.slice(6))){
         // A copy and its parent may have the same turn UUID. Wait for
         // the sidebar and transcript to agree before using either one.
@@ -297,12 +451,46 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     }
     return found;
   }
-  function reading(){
-    if(!listener || (!config.localMetrics && !sample && !history.size))return displayed=null;
+  let restoreKey='',restored,ringSnapshot,ringMeter,ringView,ringLabel;
+  function clearRestored(){
+    restoreKey='';restored=ringSnapshot=ringMeter=ringView=ringLabel=null;
+  }
+  function restoredReading(v,meter,live){
+    if(!v?.uuid || v.conflict || !v.thread || !v.key || doc.hidden)return;
+    const thread=v.thread,turn=v.key;
+    const key=thread+'/'+turn;
+    if(restoreKey!==key){
+      restoreKey=key;
+      restored=ringSnapshot=ringMeter=null;
+      if(!live && !journal.get(thread,turn)?.totals)journal.restore(thread,turn,row=>{
+        if(restoreKey!==key || !listener || !config.localMetrics)return;
+        restored=row;schedule();
+      });
+    }
+    if(live?.turn===turn)return;
+    const remembered=journal.get(thread,turn);
+    let row=remembered?.totals?remembered:restored;
+    if(!row?.totals && config.localMetrics && thread.startsWith('durable:') && meter && !live){
+      // No polling. Reconsider only when the gauge or the selected view changes.
+      const label=meter.getAttribute('aria-label');
+      if(ringMeter!==meter || ringView!==v || ringLabel!==label){
+        ringView=v;ringMeter=meter;ringLabel=label;
+        ringSnapshot=nativeDurableUsage(v,box,meter);
+      }
+      row=ringSnapshot;
+    }
+    if(!row?.totals)return;
+    const {totals,last,capacity}=row;
+    return {...row,thread,turn,session:cacheData(totals),request:cacheData(last),
+      archived:row===restored,context:capacity>0 && last?.total!=null?Math.min(100,100*last.total/capacity):null};
+  }
+  function reading(meter){
+    if(!listener)return displayed=null;
     const v=view||locate();
     if(sample && (sample.page!==v?.page || sample.node!==v?.node ||
         !accepts(v,sample.thread,sample.turn)))sample=null;
-    const live=sample || retained(v);
+    const existing=sample || retained(v);
+    const live=restoredReading(v,meter,existing) || existing;
     const local=bridge.read(v,live,recheck);
     recheck=false;
     planCheck(v);
@@ -549,6 +737,9 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     });
     while(body.childElementCount>rowsText.length)body.lastChild.remove();
     const source=local?text('本地增强','Local metrics'):
+      displayed?.archived?text('本地统计记录','Saved usage'):
+      displayed?.native?text('原生用量','Native usage'):
+      metrics.thread?.startsWith('durable:')?text('窗口统计','Window metrics'):
       config.localMetrics?text('窗口统计 · 本地数据暂缺','Window · local data unavailable'):text('窗口统计','Window metrics');
     write(details.source,waiting?text('含上次读数','Includes prior readings'):source);
     for(const [scope,row] of Object.entries(rows)){
@@ -734,6 +925,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
         }
       }
       if(saved?.turn===key)saved.duration=usageCount(turn?.durationMs);
+      if(primary)journal.record(thread,key,{turn:key,duration:usageCount(turn?.durationMs),ttft:usageCount(ms)},timings.get(thread),true);
       if(sample?.turn===key && sample.thread===thread)sample.duration=usageCount(turn?.durationMs);
       if(mounted && accepts(view||locate(),thread,key)){cancelChecks();bridge.refresh(true);schedule();}
       return;
@@ -744,6 +936,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
       if(clock?.key===key && item?.type==='agentMessage' && item.phase==='final_answer' && clock.item===item.id){
         clock.messageMs=usageCount(completedAtMs-clock.messageStart);
         clock.messageTokens=usageCount(contentTokenCount);
+        if(primary)journal.record(thread,key,null,clock);
         if(mounted)schedule();
       }
       return;
@@ -794,14 +987,16 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     const same=verified && saved?.turn===key?saved:
       verified && saved?.deferred?.turn===key?saved.deferred:null;
     const defer=!visible && v?.uuid && v.key===key && saved && saved.turn!==key && saved.nextTurn!==key;
+    // Reject older counters on the foreground path too. Replayed snapshots
+    // must not roll back usage or change the speed baseline.
+    if((totals?.output!=null && totals.output<same?.totals?.output && same.totals.output!=null) ||
+       (totals?.total!=null && totals.total<same?.totals?.total && same.totals.total!=null))return;
     if(!visible){
       if(mounted && (before?.node!==v?.node || before?.key!==v?.key || before?.thread!==v?.thread))schedule();
       // Only an exact turn can supply deferred readings. Ignore delayed reports
       // for past turns and partial counters which would roll a sample back.
       if(!verified || !totals || (totals.output==null && totals.input==null && totals.total==null))return;
       if(saved?.nextTurn && saved.nextTurn!==saved.turn && saved.nextTurn!==key)return;
-      if((totals.output!=null && totals.output<same?.totals?.output) ||
-         (totals.total!=null && totals.total<same?.totals?.total))return;
       if(saved && !same && saved.nextTurn!==key && !defer){
         if(v?.thread===thread)return;
         // A missed turn/started can be recovered only if the session
@@ -871,6 +1066,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
         remember(history,thread,data);
       }
     }
+    if(primary && verified)journal.record(thread,key,data,timer);
     if(!visible)return;
     sample={...data,page:v.page,node:v.node};
     bridge.refresh();
@@ -899,6 +1095,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     reset();unmount();box=null;flags='';
   }
   function apply(next){
+    if(primary)journal.configure(config.enabled && config.localMetrics);
     const options=[config.hideNativeRing,config.contextCapsule,config.cacheHitRate,config.cacheScope,config.outputTps,config.usageMode,config.localMetrics,config.language,de.lang].join('/');
     if(box===next && flags===options){
       if(view && view.page!==currentPage())invalidate();
@@ -906,6 +1103,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
       return;
     }
     if(!config.localMetrics){cancelChecks();bridge.release();}
+    if(localEnabled!==config.localMetrics)clearRestored();
     if(localEnabled && !config.localMetrics)previews.clear();
     localEnabled=config.localMetrics;
     if(box!==next)release();
@@ -973,7 +1171,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     size.observe(bar);
   }
   function describeTurn(data,clock,percent,verified){
-    const ms=data?.ttft??clock?.ms;
+    const ms=data?.ttft??clock?.ms??data?.estimate;
     const messageMs=data?.messageMs??clock?.messageMs;
     const messageTokens=data?.messageTokens??clock?.messageTokens;
     const stream=usageRate(messageTokens,messageMs);
@@ -1197,7 +1395,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
 // Keep both control sets mounted when focus moves. The active composer
 // alone owns the mascot, glow and task feedback.
 function mountComposerGroup(onPicker){
-  const windowStats={history:new Map(),timings:new Map()};
+  const windowStats={history:new Map(),timings:new Map(),journal:createUsageJournal()};
   const primary=mountComposerControls(onPicker,windowStats,true);
   let side,mainBox,sideBox;
   function apply(visible,active,running){
@@ -1215,6 +1413,7 @@ function mountComposerGroup(onPicker){
     }
   }
   function destroy(){
+    windowStats.journal.configure(false);
     primary.destroy();side?.destroy();
     side=mainBox=sideBox=null;
   }
@@ -1275,7 +1474,7 @@ function mountComposerControls(onPicker,windowStats,primary) {
     const label=meter?.getAttribute('aria-label') || '';
     const percentage=label.match(/(\d{1,3}(?:[.,]\d+)?)\s*[%％]/);
     let usage=percentage ? Math.min(100,Number(percentage[1].replace(',','.'))) : null;
-    const data=usageBar.reading();
+    const data=usageBar.reading(meter);
     if(usage==null && (config.contextCapsule || config.outputTps || config.usageMode==='full'))usage=data?.context??null;
     const band=usageBand(usage);
     if (meter) {
