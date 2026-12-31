@@ -1,5 +1,51 @@
 # 更新日志 · Changelog
 
+## [v0.4.10](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.10) · 2026-12-31
+
+### 设置页壁纸与用量胶囊修复
+
+- 恢复新版 Codex 设置页右侧的壁纸。关闭壁纸后，设置页会恢复原生背景。
+- 分叉对话和原对话即使共享同一轮消息，缓存命中率、输出速度和上下文用量也会各自显示。快速切换、使用远程主机或隐藏侧栏时，无法确认归属的读数显示为「—」。
+- 回答 Codex 的问题时，当前输入框会临时收起用量胶囊和悬停详情，给问题卡片腾出空间。回答、跳过或关闭卡片后，胶囊会显示最新读数。
+
+感谢 [@jjj-n](https://github.com/jjj-n) 提交分叉对话修复和回归测试 [#26](https://github.com/XiGuaOhh/codex-prism/pull/26)，并在 [#25](https://github.com/XiGuaOhh/codex-prism/issues/25) 中提供问题卡片的复现步骤和修复建议。
+
+**更新方式**　v0.2.0 至 v0.4.9 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新** 获取以上修复，保留设置和壁纸。完整包还在 `doctor` 中增加了设置页背景检查。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.10/Codex-Prism-v0.4.10-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.10/Codex-Prism-v0.4.10-Linux.tar.gz)
+
+### Settings wallpaper and usage capsule fixes
+
+- Wallpapers now show through the main Settings pane in the new Codex layout. Turning wallpaper off restores the native background.
+- Forks keep their own cache hit rate, output speed and context usage even when they share a turn with the original chat. If Prism cannot identify the chat during a quick switch, on a remote host or with the sidebar hidden, it shows a dash.
+- While you answer a Codex question, the active composer hides its usage capsule and tooltip. The latest readings return when you answer, skip or close the question.
+
+Thanks to [@jjj-n](https://github.com/jjj-n) for the fork fix and regression tests in [#26](https://github.com/XiGuaOhh/codex-prism/pull/26) and the detailed reproduction and suggested fix in [#25](https://github.com/XiGuaOhh/codex-prism/issues/25).
+
+**Update**　On v0.2.0 through v0.4.9, press **Alt + Shift + P → System → Live UI updates → Check for updates**. Your settings and wallpapers are preserved. Full installations also add a Settings background check to `doctor`.
+
+## [v0.4.9](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.9) · 2026-12-31
+
+### 长对话滚动与新版 Codex 适配
+
+- 减少滚动长对话时重复检查菜单、桌宠和页面布局的开销。轻量模式下，即使让视频壁纸继续播放，也能延后处理滚出视野的消息。
+- 适配 Windows 版 Codex 26.1218.14179 的模型菜单。减少动效时仍可看清推理强度的彩色进度、刻度和滑块。
+- 任务计时器会避开顶部菜单、标签页和 Prism 按钮。需要回答问题或批准操作时，任务会显示等待状态，继续后沿用原计时。文件数从 Codex 的修改摘要中读取。
+- 改善壁纸上用户消息的可读性，保留语音按钮的原生样式。桌宠会让出「滚动到底部」按钮的点击区域。
+
+**更新方式**　v0.2.0 至 v0.4.8 可按 **Alt + Shift + P → 系统 → 界面热更新 → 检查更新**，无需重装。更新会保留壁纸和设置。
+
+[Windows 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.9/Codex-Prism-v0.4.9-Windows.zip) · [Linux 完整包](https://github.com/XiGuaOhh/codex-prism/releases/download/v0.4.9/Codex-Prism-v0.4.9-Linux.tar.gz)
+
+### Smoother scrolling in long chats and support for the new Codex layout
+
+- Prism checks menus, pets and page layout less often as you scroll through long chats. Lightweight Prism can defer work on recycled messages even when the video wallpaper keeps playing.
+- The model picker in Codex 26.1218.14179 for Windows keeps its colored track, ticks and thumb visible when motion is reduced.
+- The task clock stays clear of the menu, tabs and Prism button. Questions and approval requests show a waiting state and keep the same timer when work resumes. File counts come from Codex’s change summary.
+- Prompts are easier to read over wallpapers. The voice button keeps its native appearance, and pets leave the scroll-to-bottom button clickable.
+
+**Update**　On v0.2.0 through v0.4.8, press **Alt + Shift + P → System → Live UI updates → Check for updates**. Your wallpaper and settings are preserved.
+
 ## [v0.4.8](https://github.com/XiGuaOhh/codex-prism/releases/tag/v0.4.8) · 2026-12-29
 
 ### 轻量模式下的会话切换

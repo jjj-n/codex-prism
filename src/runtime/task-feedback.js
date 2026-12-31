@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-24 by jjj-n. */
 /* Codex Prism · GPL-3.0-only
@@ -182,6 +183,15 @@ function mountTaskFeedback(away) {
   let box,pane,bar,chip,label,clock,meta,glyph,beam,flowAnim,enter,expiry,clockTimer;
   let live={phase:'idle'}, demo, started=0, stamp='', lastPhase='idle', placed=false;
   const size=new ResizeObserver(position);
+  const chromeChanges=new MutationObserver(changes=>{
+    // Resizing text is handled by ResizeObserver. Only rebind for new controls.
+    for(const change of changes)for(const node of [...change.addedNodes,...change.removedNodes]){
+      if(node.nodeType===1 && (node.matches(headerControls+',[data-app-shell-titlebar]') ||
+          node.querySelector(headerControls+',[data-app-shell-titlebar]')))return watchHeader();
+    }
+  });
+  const headerControls='button,a,input,h1,[role="button"],[role="tab"],[role="menubar"]';
+  let menuRow;
   // A first send can replace the home composer with a new thread composer.
   // Remember only its timing. A confirmed running state still gates the effect.
   let intent=-Infinity, timing;
@@ -231,36 +241,70 @@ function mountTaskFeedback(away) {
     const animation=flowAnim;
     animation.onfinish=()=>{if(animation===flowAnim)stopFlow();};
   }
+  function watchHeader(){
+    size.disconnect();chromeChanges.disconnect();
+    if(!chip || !pane?.isConnected)return;
+    const frame=pane.closest('[data-app-shell-frame]') || doc;
+    const candidates=[...frame.querySelectorAll('[data-app-shell-titlebar]')].filter(n=>!inactiveSurface(n));
+    bar=candidates.length===1 ? candidates[0] : candidates.find(n=>n.offsetWidth);
+    menuRow=frame.querySelector(':scope > :is(.h-toolbar-sm,[data-app-shell-application-menu-bar],[class~="h-(--app-shell-application-menu-height)"]):has(> [role="menubar"])');
+    size.observe(pane);
+    for(const row of [bar,menuRow])if(row){
+      size.observe(row);
+      for(const control of row.querySelectorAll(headerControls))size.observe(control);
+      chromeChanges.observe(row,{subtree:true,childList:true});
+    }
+    if(bar?.parentElement && bar.parentElement!==pane)chromeChanges.observe(bar.parentElement,{childList:true});
+    if(frame!==doc)chromeChanges.observe(frame,{childList:true});
+  }
   function position(){
     if(!chip || !pane?.isConnected)return;
-    const r=pane.getBoundingClientRect();
-    const top=bar?.getBoundingClientRect();
-    let x=r.left+r.width/2, y=r.top+22, space=r.width-26;
-    if(top?.width && top.height>=31){
-      // Keep a clear gap on either side of the header's live controls.
-      let left=Math.max(top.left,r.left)+10,right=Math.min(top.right,r.right)-10;
-      for(const node of bar.querySelectorAll('button,a,input,h1,[role="button"]')){
-        const rect=node.getBoundingClientRect();
-        if(!rect.width||rect.bottom<=top.top||rect.top>=top.bottom)continue;
-        if(rect.left+rect.width/2<x)left=Math.max(left,rect.right+8);
-        else right=Math.min(right,rect.left-8);
+    const r=pane.getBoundingClientRect(),center=r.left+r.width/2;
+    const zoom=chip.currentCSSZoom || 1;
+    // A long tab can occupy the entire chat header. In that case use the
+    // application drag strip between the native menus and window controls.
+    function gap(row){
+      const bounds=row?.getBoundingClientRect();
+      if(!bounds?.width || bounds.height<31*zoom || bounds.top<0)return;
+      const app=row===menuRow;
+      let left=Math.max(bounds.left,app?0:r.left)+10;
+      let right=Math.min(bounds.right,app?innerWidth:r.right)-10;
+      if(app){
+        const dockRect=doc.getElementById('codex-prism-dock-host')?.getBoundingClientRect();
+        right=Math.min(right,(dockRect?.width ? dockRect.left : innerWidth-138)-8);
       }
-      if(right-left>=154){
-        space=right-left;
-        const margin=Math.min(186,space/2);
-        x=Math.max(left+margin,Math.min(right-margin,x));
-        y=top.top+top.height/2;
-      }else y=top.bottom+20;
+      const controls=[];
+      for(const node of row.querySelectorAll(headerControls)){
+        const b=node.getBoundingClientRect();
+        if(b.width && b.height && b.bottom>bounds.top && b.top<bounds.bottom)controls.push(b);
+      }
+      let best;
+      function consider(end){
+        const width=end-left;
+        if(width<154*zoom || (best && width<=best.width))return;
+        const margin=Math.min(186*zoom,width/2);
+        best={width,x:Math.max(left+margin,Math.min(end-margin,center)),y:bounds.top+bounds.height/2};
+      }
+      for(const b of controls.sort((a,b)=>a.left-b.left)){
+        consider(Math.min(right,b.left-8));
+        left=Math.max(left,b.right+8);
+      }
+      consider(right);
+      return best;
     }
-    chip.style.left=Math.round(x)+'px';
-    chip.style.top=Math.round(y)+'px';
-    chip.style.maxWidth=Math.max(60,Math.min(372,space))+'px';
-    setAttr(chip,'data-compact',space<288?'':null);
+    const fit=gap(bar) || gap(menuRow);
+    // Keep the running clock intact when a narrow window has no safe strip.
+    chip.style.visibility=fit?'':'hidden';
+    if(!fit)return;
+    chip.style.left=Math.round(fit.x/zoom)+'px';
+    chip.style.top=Math.round(fit.y/zoom)+'px';
+    chip.style.maxWidth=Math.floor(Math.min(372,fit.width/zoom))+'px';
+    setAttr(chip,'data-compact',fit.width<288*zoom?'':null);
   }
   function dropIsland(){
     clearTimeout(clockTimer);clockTimer=0;
     clearTimeout(expiry);expiry=0;
-    enter?.cancel();enter=null;size.disconnect();
+    enter?.cancel();enter=null;size.disconnect();chromeChanges.disconnect();menuRow=null;
     chip?.remove();chip=bar=meta=glyph=label=clock=null;
     stamp='';placed=false;
   }
@@ -299,11 +343,10 @@ function mountTaskFeedback(away) {
       chip.id='codex-prism-task-island';
       // Measure before mounting. The existing ResizeObserver positions the chip
       // after layout, before the first paint, without a second forced reflow.
-      const candidates=[...doc.querySelectorAll('[data-app-shell-titlebar]')].filter(n=>!inactiveSurface(n));
-      bar=candidates.length===1 ? candidates[0] : candidates.find(n=>n.offsetWidth);
-      size.observe(pane);if(bar)size.observe(bar);
+      watchHeader();
       doc.body.append(chip);
     }
+    if(bar?.isConnected===false || menuRow?.isConnected===false || (!bar && pane.querySelector('[data-app-shell-titlebar]')))watchHeader();
     if(running && !clockTimer)tick();
     const key=[kind,files,test,!!demo,config.language,de.lang,moving()].join(':');
     if(key===stamp)return;

@@ -12,6 +12,13 @@ Obsidian Prism (`https://github.com/RMvdesi/obsidian-prism`) adapted cleanly for
 OpenAI Codex Desktop (Windows MSIX / Electron) starting on 2026-12-14.
 
 Notice of Modification (GPL-3.0 Section 5(a)):
+  - 2026-12-31 (v0.4.10) Integrated forked chat usage isolation and tests
+    by jjj-n (#26). Extended handling for remote hosts and detached chats.
+    Restored the Settings wallpaper and added a diagnostic. Hid the usage
+    capsule during questions following the report by jjj-n (#25).
+  - 2026-12-31 (v0.4.9) Reduced style recalculation during scrolling and
+    adapted the model picker, title bar, task feedback, prompt text, voice
+    controls and pet hit areas to Codex 26.1218.14179.
   - 2026-12-29 (v0.4.8) Integrated cached chat switching improvements and
     regression coverage by stone1524 (#24). Preserved task updates during
     sidebar scrolling and reading position when moving pets.

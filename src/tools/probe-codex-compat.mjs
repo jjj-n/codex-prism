@@ -1,6 +1,7 @@
 /**
  * Codex Prism — Read-Only Live DOM & CSS Contract Probe for OpenAI Codex Desktop
  * Performs zero DOM mutations and collects zero user chat/credential text.
+ * Modified 2026-12-31 by XiGuaOhh for desktop settings surfaces.
  * Licensed under GPL-3.0-only · Modified 2026-12-20 for Linux sidebar backdrops.
  */
 import fs from 'node:fs';
@@ -45,6 +46,14 @@ export function inspectPrismLayout() {
     if (sidebarBlur === false && flags.codexPrismPerfMode !== 'performance') issues.push('sidebarBlur');
     if (paint && Number(paint.getPropertyValue('--codex-prism-panel-alpha'))>0 &&
         /^(?:rgba\(.+,\s*0|.+\/\s*0)\)$/.test(paint.backgroundColor)) issues.push('sidebarTint');
+    // Check the painted pane independently of the host's background utility.
+    // A dialog or a small opaque editor inside settings is intentional.
+    if (visible('#root [data-settings-panel] .h-full.flex-col').some(node => {
+      if (node.closest('[role="dialog"],.settings-dialog-content')) return false;
+      const panel = node.closest('[data-settings-panel]');
+      return node.offsetWidth >= panel.clientWidth && node.offsetHeight >= panel.clientHeight &&
+        /^rgb\(/.test(getComputedStyle(node).backgroundColor);
+    })) issues.push('settingsSurface');
   }
   if (flags.codexPrismDocked === '1' && bars.some(bar => {
     const row = bar.closest('[data-app-shell-workspace-row]');

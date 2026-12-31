@@ -1,4 +1,6 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Local metrics preference and background usage. */
@@ -411,6 +413,42 @@ test('26.1212 probe distinguishes layout failures from intentional opt-outs',asy
   assert.deepEqual((await inspect()).issues,['sidebarSurface']);
   await page.locator('#sidebar').evaluate(el=>el.hidden=true);
   assert.deepEqual((await inspect()).issues,[]);
+});
+
+test('settings wallpaper reaches the scrolling pane while menus, controls and navigation stay native',async t=>{
+  const markup=html.replace('<html ','<html data-codex-window-type="electron" ')
+    .replace('</style>','[class~="electron:bg-surface"]{background-color:rgb(14,14,17)} [data-settings-panel],#settings-page{height:100%} #settings-page>div{height:100%;overflow-y:auto}</style>')
+    .replace('<aside data-app-shell-left-panel-appearance></aside>',
+      '<aside><nav><div data-settings-nav-scroll-container>'+['account','general','appearance','notifications','code-review'].map(id=>
+        '<button class="sidebar-item" data-settings-panel-slug="'+id+'">'+id+'</button>').join('')+'</div></nav></aside>')
+    .replace(/<div data-app-shell-fade[\s\S]*?<\/main>/,
+      '<div data-settings-panel="true"><div class="flex h-full min-h-0 flex-col electron:overflow-hidden electron:bg-surface windows:rounded-tl-lg" id="settings-page">'+
+      '<div class="flex-1 scrollbar-stable scroll-py-1 overflow-y-auto"><button class="electron:bg-surface">Switch</button>'+
+      '<div role="dialog"><div class="flex h-full min-h-0 flex-col electron:bg-surface settings-dialog-content">Dialog</div></div>'+
+      '<div style="height:1400px"></div></div></div></div></main>');
+  const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}},markup);
+  const pane=page.locator('#settings-page');
+  const bg=el=>el.evaluate(n=>getComputedStyle(n).backgroundColor);
+  const issues=async()=> (await page.evaluate(inspectPrismLayout)).issues;
+  for(const [width,height] of [[1090,784],[1920,1032]]){
+    await page.setViewportSize({width,height});
+    await pane.evaluate((n,profile)=>{
+      n.toggleAttribute('data-settings-search-root',profile);
+      for(const c of ['relative','min-w-0','flex-1'])n.classList.toggle(c,profile);
+    },width===1920);
+    assert.equal(await page.locator('[data-settings-panel-slug]:visible').count(),5);
+    assert.deepEqual(await issues(),[]);
+    assert.equal(await bg(pane),'rgba(0, 0, 0, 0)');
+    assert.equal(await bg(pane.locator('button')),'rgb(14, 14, 17)');
+    assert.equal(await bg(pane.locator('.settings-dialog-content')),'rgb(14, 14, 17)');
+    assert.equal(await pane.evaluate(n=>{n.firstChild.scrollTop=90;return n.firstChild.scrollTop}),90);
+  }
+  await pane.evaluate(n=>n.style.setProperty('background-color','#0e0e11','important'));
+  assert.deepEqual(await issues(),['settingsSurface']);
+  await pane.evaluate(n=>n.style.removeProperty('background-color'));
+  await hostPatch(page,{wallpaper:{enabled:false}});
+  assert.equal(await bg(pane),'rgb(14, 14, 17)');
+  assert.deepEqual(await issues(),[]);
 });
 
 test('wallpaper shows through the backing and the conversation, then restores the shell',async t => {
@@ -2078,6 +2116,165 @@ test('a task starting mid-scroll sees newly inserted approval and failure before
   assert.equal(await page.locator('#codex-prism-task-island').getAttribute('data-phase'),'error');
 });
 
+test('a question frees the usage row and hover details while reports keep arriving',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(2200);
+  const cache=page.locator('.cp-usage-cache');
+  const details=page.locator('#codex-prism-cache-details');
+  await page.evaluate(()=>{
+    const sibling=document.createElement('div');
+    sibling.dataset.questionOpen='true';
+    document.querySelector('[data-composer-placement]').after(sibling);
+  });
+  await page.evaluate(()=>report({cached:710}));
+  await page.waitForSelector('.cp-usage-cache b:text-is("71%")');
+  await cache.hover();
+  await details.waitFor({state:'visible'});
+  const settled=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    window.question=box.closest('[data-composer-placement]');
+    window.question.dataset.questionOpen='true';
+    document.querySelector('#ring').remove();
+    document.querySelector('[data-selected-reasoning-effort]').remove();
+  });
+  await settled();
+  assert.equal(await page.locator('.cp-usage').isVisible(),false);
+  assert.equal(await details.count(),0);
+  await page.evaluate(()=>report({cached:850}));
+  await settled();
+  assert.equal(await page.locator('.cp-usage').isVisible(),false);
+  await page.evaluate(()=>question.removeAttribute('data-question-open'));
+  await page.waitForSelector('.cp-usage-cache b:text-is("85%")');
+  await page.evaluate(()=>question.dataset.questionOpen='');
+  await settled();
+  assert.equal(await cache.isVisible(),false);
+  await page.evaluate(()=>question.dataset.questionOpen='false');
+  await cache.waitFor({state:'visible'});
+});
+
+test('forked usage keeps its cache, speed baseline and context across a late parent report',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  const values=()=>page.locator('.cp-usage b').allTextContents();
+  await page.evaluate(()=>{
+    document.querySelector('#ring').remove();
+    const key='33333333-1111-4111-8111-111111111111';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    const fork='22222222-1111-4111-8111-111111111111';
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:'+fork;
+    let tick=0;
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>tick});
+    window.forkReport=(total,id=fork)=>{
+      tick+=1000;
+      report({id,key,total,cached:id===fork?740:810,contextWindow:1000,lastTotal:total});
+    };
+    forkReport(100);
+    forkReport(160);
+  });
+  await page.waitForSelector('.cp-usage-speed b:text-is("60.0")');
+  await page.evaluate(()=>forkReport(400,'11111111-1111-4111-8111-111111111111'));
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  assert.deepEqual(await values(),['74%','60.0','16%']);
+  await page.evaluate(()=>forkReport(240));
+  await page.waitForSelector('.cp-usage-context b:text-is("24%")');
+  assert.deepEqual(await values(),['74%','40.0','24%']);
+  // The same transcript node can survive a switch back to the parent.
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:11111111-1111-4111-8111-111111111111';
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("81%")');
+  assert.deepEqual(await values(),['81%','—','40%']);
+});
+
+test('usage waits for a stable thread ID to match when a fork shares the visible turn',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(3000);
+  await page.evaluate(()=>{
+    const key='33333333-1111-4111-8111-111111111111';
+    const parent='11111111-1111-4111-8111-111111111111';
+    const fork='22222222-1111-4111-8111-111111111111';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    const row=document.querySelector('aside div');
+    window.selectFork=()=>{row.dataset.appActionSidebarThreadId='local:'+fork;};
+    row.dataset.appActionSidebarThreadId='local:'+parent;
+    report({id:fork,key,cached:740});
+  });
+  // A fresh report can beat the sidebar. Keep it for the matching row only.
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  assert.equal(await page.locator('.cp-usage-cache b').innerText(),'—');
+  await page.evaluate(()=>selectFork());
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")');
+  await page.evaluate(()=>{
+    document.querySelector('aside div').dataset.appActionSidebarThreadId='local:11111111-1111-4111-8111-111111111111';
+  });
+  await page.waitForSelector('.cp-usage-cache b:text-is("—")',{state:'attached'});
+});
+
+test('shared usage cannot claim a remote selection or an ambiguous detached view',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(2500);
+  const cache=page.locator('.cp-usage-cache b');
+  const settled=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  await page.evaluate(()=>{
+    const key='33333333-1111-4111-8111-111111111111';
+    const parent='11111111-1111-4111-8111-111111111111';
+    const fork='22222222-1111-4111-8111-111111111111';
+    const node=document.createElement('article');
+    node.dataset.contentSearchTurnKey=key;
+    document.querySelector('main').append(node);
+    const row=document.querySelector('aside div');
+    const hostId='ssh:example';
+    row.dataset.appActionSidebarThreadHostId=hostId;
+    row.dataset.appActionSidebarThreadId=hostId+':pending';
+    report({id:parent,hostId:'local',key,cached:850});
+    window.selectRemote=()=>{row.dataset.appActionSidebarThreadId=hostId+':'+fork;};
+    window.sendShared=(fromParent)=>report({id:fromParent?parent:fork,hostId,key,cached:fromParent?810:740});
+  });
+  await settled();
+  assert.equal(await cache.innerText(),'—');
+  await page.evaluate(()=>{selectRemote();sendShared(true);});
+  await settled();
+  assert.equal(await cache.innerText(),'—');
+  await page.evaluate(()=>sendShared(false));
+  await page.waitForSelector('.cp-usage-cache b:text-is("74%")');
+  await page.evaluate(()=>{document.querySelector('aside').remove();sendShared(true);});
+  await settled();
+  assert.equal(await cache.innerText(),'—');
+});
+
+test('early usage for a shared new turn survives a missed start without replacing the old turn',async t=>{
+  const page=await usageFixture(t);
+  page.setDefaultTimeout(2500);
+  const cache=page.locator('.cp-usage-cache b');
+  const settled=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+  await page.evaluate(()=>{
+    const first='44444444-1111-4111-8111-111111111111';
+    const shared='33333333-1111-4111-8111-111111111111';
+    const parent='11111111-1111-4111-8111-111111111111';
+    const fork='22222222-1111-4111-8111-111111111111';
+    const node=document.createElement('article');
+    document.querySelector('main').append(node);
+    const row=document.querySelector('aside div');
+    window.visit=(old,other)=>{
+      row.dataset.appActionSidebarThreadId='local:'+(other?parent:fork);
+      node.dataset.contentSearchTurnKey=old?first:shared;
+    };
+    visit(true,false);report({id:fork,key:first,cached:610});
+    visit(false,true);report({id:parent,key:shared,cached:810});
+    report({id:fork,key:shared,cached:740});
+  });
+  await settled();assert.equal(await cache.innerText(),'81%');
+  await page.evaluate(()=>visit(true,false));
+  await settled();assert.equal(await cache.innerText(),'61%');
+  await page.evaluate(()=>visit(false,false));
+  await settled();assert.equal(await cache.innerText(),'74%');
+});
+
 test('usage rejects a background update while the selected row lags behind the visible turn',async t=>{
   const page=await usageFixture(t);
   const cache=page.locator('.cp-usage-cache b');
@@ -2211,6 +2408,28 @@ test('lightweight switches retain the clock text and reuse one pet across cached
   await untilTask(page,'testing');
   assert.ok(await page.evaluate(()=>!!window.firstPet && window.firstPet.closest('main')?.id==='second'));
   assert.equal(await page.locator('#codex-prism-mascot-host').count(),1);
+});
+
+test('lightweight scrolling defers recycled turns even with video freezing off',async t=>{
+  const page=await fixture(t,{...workSettings,performanceMode:true,freezeOnScroll:false});
+  const during=await page.evaluate(async()=>{
+    const timeline=document.querySelector('[data-app-action-timeline-scroll]');
+    const turn=document.createElement('article');
+    turn.setAttribute('data-turn-transcript','');
+    turn.innerHTML='<div data-user-message-bubble>Recycled</div>';
+    const matches=turn.matches;
+    let scans=0;
+    turn.matches=function(selector){
+      if(selector.includes('[data-composer-rail]'))scans++;
+      return matches.call(this,selector);
+    };
+    timeline.dispatchEvent(new Event('scroll'));
+    timeline.prepend(turn);
+    await Promise.resolve();
+    return [!!document.querySelector('[data-cp-scrolling]'),scans];
+  });
+  assert.deepEqual(during,[true,0]);
+  await page.waitForSelector('[data-cp-scrolling]',{state:'detached',timeout:1800});
 });
 
 test('lightweight switches update the task and pet during continuous sidebar scrolling',async t=>{
@@ -6244,6 +6463,34 @@ test('Image preview dismiss area and controls respect hidden parents',async t=>{
   }
 });
 
+test('nested portals hide only the affected controls and release them on reuse and removal',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskStart(page);await untilTask(page,'editing');
+  const state=()=>page.evaluate(()=>[
+    getComputedStyle(document.querySelector('.cp-dual-stage')).visibility,
+    getComputedStyle(document.querySelector('#codex-prism-task-island')).visibility,
+    getComputedStyle(document.querySelector('#codex-prism-dock-host').shadowRoot.querySelector('.trigger')).display
+  ]);
+  const original=await state();
+  await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend',
+    '<div id="portals"><div><div role="menu" data-state="open"></div></div>'+
+    '<div hidden><div data-image-preview-toolbar></div></div></div>'));
+  const portals=page.locator('#portals');
+  assert.deepEqual(await state(),['hidden',original[1],original[2]]);
+  await portals.evaluate(n=>{
+    n.firstChild.firstChild.dataset.state='closed';
+    n.lastChild.hidden=false;
+    n.insertAdjacentHTML('beforeend','<div role="dialog" aria-modal="true"></div>');
+  });
+  assert.deepEqual(await state(),['hidden','hidden','none']);
+  await portals.evaluate(n=>{n.lastChild.hidden=true;n.children[1].setAttribute('aria-hidden','true')});
+  assert.deepEqual(await state(),original);
+  await portals.evaluate(n=>{n.lastChild.hidden=false;n.children[1].removeAttribute('aria-hidden')});
+  assert.deepEqual(await state(),['hidden','hidden','none']);
+  await portals.evaluate(n=>n.remove());
+  assert.deepEqual(await state(),original);
+});
+
 test('Browser comment overlays stay transparent when they inherit wallpaper styles',async t=>{
   const page=await fixture(t,{wallpaper:{enabled:true,scene:'aurora'}});
   await page.waitForSelector('#codex-prism-wallpaper-layer',{state:'attached'});
@@ -6887,4 +7134,174 @@ test('Warm message bubbles keep native Markdown readable across theme changes',a
   await check('rgb(16, 43, 80)');
   await hostPatch(page,{...cfg,enabled:false});
   await check('rgb(16, 43, 80)');
+});
+
+// Windows 26.1218.14179 places the menu on a separate drag row and can give
+// the whole remaining tab row to a single title. Only the controls are real.
+const menu14179='<div class="flex h-(--app-shell-application-menu-height)" style="position:absolute;inset:0 0 auto;height:36px;display:flex;align-items:center;-webkit-app-region:drag"><div role="menubar" style="width:320px"><button style="-webkit-app-region:no-drag">File</button></div></div>';
+test('14179 keeps a live clock off transcript, menu, dock and changing tab controls',async t=>{
+  const markup=html.replace('<header data-app-shell-titlebar></header>',menu14179+
+    '<header data-app-shell-titlebar="true" style="left:268px;top:36px;height:46px;display:flex">'+
+    '<button id="threadName" style="flex:1">Thread</button><button style="width:112px">Tools</button></header>');
+  const page=await fixture(t,{...workSettings,wallpaper:{enabled:true,scene:'aurora'}},markup);
+  await page.setViewportSize({width:1090,height:771});
+  await page.mouse.move(220,450);
+  await taskStart(page);await untilTask(page,'editing');
+  const menu=page.locator('[role=menubar]');
+  assert.equal(await menu.evaluate(n=>getComputedStyle(n).opacity),'0.84');
+  await menu.locator('button').focus();
+  assert.equal(await menu.evaluate(n=>getComputedStyle(n).opacity),'1');
+  const fits=expected=>page.waitForFunction(expected=>{
+    const rect=q=>document.querySelector(q).getBoundingClientRect();
+    const r=rect('#codex-prism-task-island');
+    const overlaps=b=>b.right>r.left && b.left<r.right && b.top<r.bottom && b.bottom>r.top;
+    return r.width>50 && r.top>=0 && (expected==='menu'?r.bottom<=36:r.top>=36&&r.bottom<=82) &&
+      !['[role=menubar]','#codex-prism-dock-host','#threadName','header button:last-child'].some(q=>overlaps(rect(q)));
+  },expected,{timeout:2000});
+  await fits('menu');
+  await page.locator('#threadName').evaluate(n=>n.style.flex='0 0 145px');
+  await fits('header');
+  await page.locator('#threadName').evaluate(n=>n.style.flex='1');
+  await fits('menu');
+  await page.setViewportSize({width:520,height:771});
+  await page.waitForFunction(()=>!document.querySelector('#codex-prism-task-island').checkVisibility({visibilityProperty:true}),null,{timeout:2000});
+  await page.setViewportSize({width:1090,height:771});await fits('menu');
+  await hostPatch(page,{titleStyle:'mist',wallpaper:{enabled:true,scene:'aurora'}});
+  assert.match(await menu.evaluate(n=>getComputedStyle(n.parentNode).boxShadow),/inset/);
+});
+
+test('14179 applies shadow to Markdown prompts and leaves voice, dictation and actions native',async t=>{
+  const page=await fixture(t,{bubbleStyle:'prism',wallpaper:{enabled:true,scene:'aurora'}});
+  await page.waitForSelector('.cp-wp-media');
+  const styles=await page.evaluate(()=>{
+    const box=document.querySelector('[data-composer-surface-variant]');
+    box.insertAdjacentHTML('beforebegin','<div data-user-message-bubble><div class="text-size-chat whitespace-pre-wrap"><div data-markdown-text-tone="user-message"><p>Prompt</p></div></div><button style="opacity:.7">Copy</button></div>');
+    box.insertAdjacentHTML('beforeend','<div data-composer-trailing-controls>'+
+      ['data-composer-voice-start','data-dictation-button','aria-label="停止"','aria-label="发送"'].map(a=>'<button class="size-token-button-composer rounded-full" '+a+'></button>').join('')+'</div>');
+    return [getComputedStyle(document.querySelector('[data-user-message-bubble] p')).textShadow,
+      getComputedStyle(document.querySelector('[data-user-message-bubble] button')).opacity,
+      ...[...box.querySelectorAll('button')].map(b=>getComputedStyle(b).backgroundImage!=='none')];
+  });
+  assert.notEqual(styles[0],'none');
+  assert.deepEqual(styles.slice(1),['0.7',false,false,false,true]);
+});
+
+test('14179 waits on sibling questions and approvals, survives Stop removal, resumes the same clock',async t=>{
+  const markup=html.replace('<div data-composer-placement="thread">','<div data-codex-composer-root data-composer-placement="thread"><div id="requests"></div>');
+  const page=await fixture(t,workSettings,markup);
+  const requests=page.locator('#requests');
+  await taskStart(page);await untilTask(page,'editing');
+  await requests.evaluate(n=>n.innerHTML='<div data-question-open="true"><div data-composer-request-card data-codex-composer-request-navigation><button data-request-input-submit>OK</button></div></div>');
+  await untilTask(page,'approval');
+  await page.waitForSelector('#codex-prism-mascot-host[data-workbench="approval"]',{timeout:1600});
+  await page.locator('button[aria-label="停止"]').evaluate(n=>n.remove());
+  await page.waitForTimeout(1280);
+  await untilTask(page,'approval');
+  await requests.evaluate(n=>{
+    n.closest('[data-composer-placement]').querySelector('[data-composer-surface-variant]').insertAdjacentHTML('beforeend','<button aria-label="停止">Stop</button>');
+    n.replaceChildren();
+  });
+  await untilTask(page,'editing');
+  assert.ok(await secondsInChip(page)>=1);
+  await requests.evaluate(n=>n.innerHTML='<section hidden><div data-composer-request-card data-codex-approval-surface><button>Allow</button></div></section>');
+  await page.waitForTimeout(180);await untilTask(page,'editing');
+  await requests.evaluate(n=>n.firstChild.hidden=false);
+  await untilTask(page,'approval');
+  await requests.evaluate(n=>n.firstChild.setAttribute('aria-hidden','true'));
+  await untilTask(page,'editing');
+  await requests.evaluate(n=>n.firstChild.removeAttribute('aria-hidden'));
+  await untilTask(page,'approval');
+  await requests.evaluate(n=>n.replaceChildren());
+  await untilTask(page,'editing');
+});
+
+test('14179 reads explicit turn counts only from host summary controls and never from markdown',async t=>{
+  const page=await fixture(t,workSettings);
+  await taskStart(page);await untilTask(page,'editing');
+  const turn=page.locator('article'), chip=page.locator('.cp-status-meta');
+  await turn.evaluate(n=>n.insertAdjacentHTML('afterbegin',
+    '<div data-markdown-text-style><button class="text-size-chat"><span class="truncate-text">This agent changed 99 files</span></button></div>'+
+    '<div data-turn-summary-slot><button data-turn-disclosure-button>Read 12 files</button></div>'));
+  await page.waitForTimeout(150);
+  assert.equal(await chip.textContent(),'');
+  await turn.locator('[data-turn-disclosure-button]').evaluate(n=>n.textContent='已编辑一个文件');
+  const count=n=>page.waitForFunction(n=>document.querySelector('.cp-status-meta')?.textContent===n+' 个文件',n,{timeout:1700});
+  await count(1);
+  await turn.locator('[data-turn-disclosure-button]').evaluate(n=>n.textContent='Edited 3 files');
+  await count(3);
+  await turn.evaluate(n=>n.insertAdjacentHTML('beforeend','<button type="button" class="text-size-chat"><span class="truncate-text">此智能体修改了 5 个文件</span><span>+42</span></button>'));
+  await count(5);
+  await turn.evaluate(n=>n.lastChild.firstChild.firstChild.data='This agent changed 7 files');
+  await count(7);
+  await turn.evaluate(n=>n.lastChild.remove());
+  await count(3);
+});
+
+test('14179 reduces picker decorations without disabling its native ticks and restores them on opt-out',async t=>{
+  const page=await controls(t);
+  const slider=page.locator('[data-model-picker-power-slider]');
+  await slider.evaluate(n=>n.insertAdjacentHTML('beforeend',
+    '<div data-model-picker-power-slider-orbit-field style="position:relative;width:200px;height:28px;--slider-position:calc(100% - 58px)">'+
+    '<div class="Track-example" style="position:absolute;inset:2px 0;overflow:hidden">'+
+    '<div class="Range-example Range-slide" style="height:100%;transform:translateX(calc(var(--slider-position) - 100%))">'+
+    '<div class="Field-example"><canvas data-renderer-status="ready"></canvas></div></div></div><svg width="28" height="28"></svg></div>'+
+    '<div data-in-field="true"><button class="Tick-example" style="opacity:0" data-reasoning-slider>Power</button></div>'+
+    '<span data-model-picker-power-slider-max-burst style="animation:cp-blink 1s infinite"></span>'));
+  const state=()=>slider.evaluate(n=>[getComputedStyle(n.querySelector('canvas')).display,
+    getComputedStyle(n.querySelector('button')).opacity,getComputedStyle(n.querySelector('span[data-model-picker-power-slider-max-burst]')).animationName]);
+  await hostPatch(page,{reduceCodexMotion:true});
+  assert.deepEqual(await state(),['none','1','none']);
+  assert.deepEqual(await slider.locator('.Track-example').evaluateAll(nodes=>nodes.map(el=>
+    getComputedStyle(el).boxShadow==='none')),[false,true]);
+  const fill=()=>slider.evaluate(n=>{
+    const field=n.querySelector('[data-model-picker-power-slider-orbit-field]');
+    const range=field.querySelector('.Range-example');
+    const width=range.getBoundingClientRect().right-field.getBoundingClientRect().left;
+    return [width,getComputedStyle(range).backgroundImage.includes('linear-gradient'),field.querySelector('svg').checkVisibility()];
+  });
+  assert.deepEqual(await fill(),[142,true,true]);
+  await slider.evaluate(n=>n.querySelector('[data-model-picker-power-slider-orbit-field]').style.setProperty('--slider-position','30%'));
+  assert.deepEqual(await fill(),[60,true,true]);
+  await slider.locator('button').click({timeout:1300});
+  await hostPatch(page,{reduceCodexMotion:false});
+  assert.deepEqual(await state(),['inline','0','cp-blink']);
+  assert.deepEqual(await fill(),[60,true,true]);
+});
+
+test('recycling a turn does not invalidate multi-level picker and timeline descendant checks',async t=>{
+  const page=await fixture(t,workSettings);
+  const costly=await page.evaluate(()=>{
+    const result=[];
+    function walk(rules){
+      for(const rule of rules){
+        if(/html:has\(|:has\(\[data-(?:model-picker-power-slider-orbit-field|thread-scroll-footer|app-shell-main-pane)\]\s+/.test(rule.selectorText||''))result.push(rule.selectorText);
+        if(rule.cssRules)walk(rule.cssRules);
+      }
+    }
+    walk(document.getElementById('codex-prism-styles').sheet.cssRules);
+    return result;
+  });
+  assert.deepEqual(costly,[]);
+});
+
+test('14179 pet hit area yields to the native scroll-to-bottom class and recovers on exit',async t=>{
+  const page=await fixture(t,workSettings);
+  await page.waitForSelector('.cp-rig-mascot-actor');
+  const point=await page.evaluate(()=>{
+    const stage=document.querySelector('#codex-prism-mascot-host');
+    const b=stage.getBoundingClientRect();
+    const link=document.createElement('button');
+    link.className='group/scroll-to-bottom';
+    link.style.cssText='position:fixed;pointer-events:auto;z-index:30;width:32px;height:32px;left:'+(b.left+32)+'px;top:'+(b.top+28)+'px';
+    document.querySelector('main').append(link);
+    link.onclick=()=>link.dataset.used='1';
+    return [b.left+48,b.top+44];
+  });
+  await page.mouse.move(...point);
+  const yieldAttr=()=>page.locator('#codex-prism-mascot-host').getAttribute('data-cp-mascot-sb-yield');
+  assert.equal(await yieldAttr(),'1');
+  await page.mouse.click(...point);
+  assert.equal(await page.locator('[class~="group/scroll-to-bottom"]').getAttribute('data-used'),'1');
+  await page.mouse.move(120,150);
+  assert.equal(await yieldAttr(),null);
 });

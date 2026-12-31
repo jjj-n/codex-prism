@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-31 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 · Recover verified metrics and pause the capsule for questions. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-28 · Verify rollout owners and isolate conversation copies. */
@@ -254,6 +255,11 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     }
     return view=next;
   }
+  function forTurn(entry,key){
+    if(entry?.turn===key)return entry;
+    if(entry?.deferred?.turn===key)return entry.deferred;
+    return entry?.nextTurn===key?entry:null;
+  }
   function accepts(v,thread,turn){
     if(!v || v.conflict)return false;
     if(v.thread && v.thread!==thread){
@@ -263,20 +269,31 @@ function mountUsageCapsule(schedule,windowStats,primary) {
          v.thread.split(':',1)[0]!==thread.split(':',1)[0])return false;
     }
     if(!v.key)return v.thread===thread;
-    return v.key===turn && (v.uuid || !v.thread || v.thread===thread);
+    if(v.key!==turn)return false;
+    if(v.thread===thread)return true;
+    if(!v.thread){
+      // A detached window can use a unique turn, but a live sample must
+      // not bypass the same ambiguity check as a restored reading.
+      if(v.uuid)for(const entry of history.values()){
+        if(entry.thread!==thread && forTurn(entry,turn))return false;
+      }
+      return true;
+    }
+    // Forks may share a turn UUID. A stable thread ID or an existing
+    // reading for this row takes priority over a sibling's report.
+    const split=v.thread.lastIndexOf(':');
+    if(v.thread.slice(0,split)!==thread.slice(0,thread.lastIndexOf(':')))return false;
+    return v.uuid && !taskUUID(v.thread.slice(split+1)) && !retained(v);
   }
   function retained(v){
     if(!v?.uuid || v.conflict)return null;
-    const matches=entry=>entry && (entry.turn===v.key || entry.nextTurn===v.key);
-    if(v.thread){
-      const entry=history.get(v.thread);
-      return matches(entry)?entry:null;
-    }
+    if(v.thread)return forTurn(history.get(v.thread),v.key);
     let found=null;
     for(const entry of history.values()){
-      if(!matches(entry))continue;
+      const reading=forTurn(entry,v.key);
+      if(!reading)continue;
       if(found)return null; // Ambiguous across hosts.
-      found=entry;
+      found=reading;
     }
     return found;
   }
@@ -774,7 +791,9 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     // The host supplies an inclusive cumulative total. Never add snapshots
     // or average percentages across requests of different sizes.
     const totals=usageNumbers(tokenUsage?.total), recent=usageNumbers(tokenUsage?.last);
-    const same=verified && saved?.turn===key?saved:null;
+    const same=verified && saved?.turn===key?saved:
+      verified && saved?.deferred?.turn===key?saved.deferred:null;
+    const defer=!visible && v?.uuid && v.key===key && saved && saved.turn!==key && saved.nextTurn!==key;
     if(!visible){
       if(mounted && (before?.node!==v?.node || before?.key!==v?.key || before?.thread!==v?.thread))schedule();
       // Only an exact turn can supply deferred readings. Ignore delayed reports
@@ -783,7 +802,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
       if(saved?.nextTurn && saved.nextTurn!==saved.turn && saved.nextTurn!==key)return;
       if((totals.output!=null && totals.output<same?.totals?.output) ||
          (totals.total!=null && totals.total<same?.totals?.total))return;
-      if(saved && !same && saved.nextTurn!==key){
+      if(saved && !same && saved.nextTurn!==key && !defer){
         if(v?.thread===thread)return;
         // A missed turn/started can be recovered only if the session
         // cumulative count advanced. Never reuse the older turn's speed.
@@ -832,7 +851,7 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     }
     if(timer?.key===key && last?.outputTokens>0)timer.reported=true;
     // Short IDs can supply fresh counters only for the visible composer.
-    const prior=verified?saved:null;
+    const prior=verified?same??saved:null;
     // A known first request establishes zero for the *entire* first turn.
     // Otherwise require the observed transition from the preceding turn.
     const baseline=prior?.turn===key ? prior.base : prior?.nextTurn===key?prior.totals:null;
@@ -845,7 +864,12 @@ function mountUsageCapsule(schedule,windowStats,primary) {
       context:verified ? context??same?.context??null : null,
       total:config.outputTps?total:null,at};
     if(verified || (!taskUUID(saved?.turn) && (session?.rate!=null || request?.rate!=null || speed!=null))){
-      remember(history,thread,data);
+      // Retain a single early report until the sidebar catches up.
+      if(defer)saved.deferred=data;
+      else {
+        if(saved?.turn===key && saved.deferred)data.deferred=saved.deferred;
+        remember(history,thread,data);
+      }
     }
     if(!visible)return;
     sample={...data,page:v.page,node:v.node};
@@ -853,16 +877,6 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     schedule();
   }
   const questionSelector='[data-question-open]:not([data-question-open="false"])';
-  const questionWatch=new MutationObserver(schedule);
-  function watchQuestion(){
-    questionWatch.disconnect();
-    // Codex puts the flag on the composer wrapper. Watch ancestors, not
-    // the whole transcript, and leave other panes and approval cards alone.
-    for(let node=box;node;node=node.parentElement){
-      questionWatch.observe(node,{attributes:true,attributeFilter:['data-question-open']});
-      if(node.matches(chatColumn+',[data-app-shell-active-page]'))break;
-    }
-  }
   function unmount(){
     closeDetails();
     size.disconnect();
@@ -882,7 +896,6 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     win.removeEventListener('focus',wakeMetrics);
     listener=false;
     if(disposed || !config.enabled){history.clear();previews.clear();timings.clear();}
-    questionWatch.disconnect();
     reset();unmount();box=null;flags='';
   }
   function apply(next){
@@ -899,7 +912,6 @@ function mountUsageCapsule(schedule,windowStats,primary) {
     else unmount();
     box=next;flags=options;
     if(!box)return;
-    watchQuestion();
     const needed=config.cacheHitRate || config.outputTps || config.contextCapsule;
     if(!needed){history.clear();previews.clear();}
     if(!config.outputTps)timings.clear();
@@ -1225,6 +1237,7 @@ function mountComposerControls(onPicker,windowStats,primary) {
   const resize=new ResizeObserver(()=>{railDirty=true;schedule();});
   const changes=new MutationObserver(events=>{
     for(const ev of events) {
+      if(ev.attributeName==='data-question-open'){schedule();continue;}
       if (ev.target.closest?.('.ProseMirror,.cp-rig-mascot-actor,.cp-usage')) continue;
       const nodes=[...ev.addedNodes,...ev.removedNodes];
       const affects=selector=>ev.target.closest?.(selector) ||
@@ -1415,7 +1428,12 @@ function mountComposerControls(onPicker,windowStats,primary) {
     box=next;
     usageBar.apply(box);
     railDirty=true;
-    changes.observe(box,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-describedby','aria-label','aria-expanded','data-visible-attachments','data-composer-layout','data-composer-input-layout','data-rich-text-layout']});
+    changes.observe(box,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-describedby','aria-label','aria-expanded','data-visible-attachments','data-composer-layout','data-composer-input-layout','data-rich-text-layout','data-question-open']});
+    // Only observe the anchor chain of this composer, never sibling panes.
+    for(let n=box.parentElement;n && n!==doc.body;n=n.parentElement){
+      changes.observe(n,{attributes:true,attributeFilter:['data-question-open']});
+      if(n.matches('[data-thread-scroll-footer],[data-app-shell-main-surface]'))break;
+    }
     resize.observe(box);
     box.addEventListener('focusin',focus);
     if(config.performanceMode)schedule();else update();

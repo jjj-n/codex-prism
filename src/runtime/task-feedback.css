@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only. Limit the sweep to a single short pass. */
 .cp-task-flow {
   position:absolute!important;top:0;left:0;z-index:16;display:block!important;
@@ -44,7 +45,7 @@
 }
 /* Visible progress stays live on blur. Hidden windows drop the island. */
 @keyframes cp-audio {0%{transform:scaleY(.4)}45%{transform:scaleY(1)}100%{transform:scaleY(.56)}}
-html:has([role="dialog"][aria-modal="true"]:not([hidden])) #codex-prism-task-island {visibility:hidden}
+html[data-codex-prism-modal] #codex-prism-task-island {visibility:hidden}
 @media(prefers-reduced-motion:reduce){#codex-prism-task-island .cp-status-glyph i {animation:none}}
 /* No size containment or content hiding on the host's virtualized rows. */
 html[data-codex-prism-enabled="1"] #root [data-turn-transcript][data-cp-distant] :is([data-user-message-bubble],.bg-user-message) {

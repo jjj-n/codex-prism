@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-20. Rendering optimizations by wmy5555 (#13). */
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Observe controls and state attributes in the active conversation only.
@@ -10,35 +11,50 @@ const taskTerminal=[taskDone,taskStop,taskError].join(',');
 const explicitEnd=[taskStop,taskError,'[data-turn-status="completed"]'].join(',');
 const taskApproval='[data-approval-pending="true"],[data-approval-request]:not([hidden]),[data-approval-prompt]:not([hidden]),[data-turn-status="waiting_for_approval"]';
 const hasApproval=node=>!!(node?.matches(taskApproval) || node?.querySelector(taskApproval));
+// A question is a sibling of the editor on 26.1218.14179. Never inspect
+// generic approval sheets outside the selected composer's own request area.
+const requestCard='[data-composer-request-card]';
+const requestAction='[data-request-input-submit],[data-codex-approval-surface]';
+const requestScope='[data-codex-composer-root],[data-composer-placement],[data-thread-composer-backdrop]';
+const diffLabel='button.text-size-chat > span.truncate-text:first-child';
 // Approvals affect task liveness even when neither detail surface is visible.
-const taskDetails=['[data-turn-summary-slot]','[data-turn-disclosure-button]','[data-tool-kind]','[data-activity-text-slot]','[data-test-status]','[data-changed-file-count]','[data-changed-file]'].join(',');
+const taskDetails=[diffLabel,'[data-turn-summary-slot]','[data-turn-disclosure-button]','[data-tool-kind]','[data-activity-text-slot]','[data-test-status]','[data-changed-file-count]','[data-changed-file]'].join(',');
 const needsTaskDetails=()=>config.taskIsland || (config.petWorkbench && config.mascot.enabled && moving());
 // Draft controls can prolong an observed turn but cannot start a task.
 const draftControl = 'button:is([aria-label="引导"],[aria-label="引導"],[aria-label="Steer" i],[aria-label="排队"],[aria-label="排隊"],[aria-label="Queue" i])';
 const taskControls=stopControl+','+draftControl;
-const taskMarkers=[taskControls,taskTerminal,taskApproval,'[data-turn-transcript]','[data-turn-status]'].join(',');
+const taskMarkers=[taskControls,taskTerminal,taskApproval,requestCard,requestAction,'[data-turn-transcript]','[data-turn-status]'].join(',');
 
 // Use only explicit metrics and the host's short activity status. Never infer
 // a test result from command output, a message, or the absence of an error.
-function readTaskDetails(turn,owner,busy) {
+function readTaskDetails(turn,owner,busy,request=false,watch=null) {
   const last=selector=>{
     if(turn?.matches(selector))return turn;
     const nodes=turn?.querySelectorAll(selector);
     return nodes?.[nodes.length-1];
   };
-  const waiting=hasApproval(owner) || hasApproval(turn);
-  // Only inspect accessibility labels belonging to the current turn summary.
-  const summary=last('[data-turn-summary-slot][aria-label],[data-turn-summary-slot] button[aria-label],[data-turn-disclosure-button][aria-label]')?.getAttribute('aria-label')||'';
-  const count=summary.match(/(?:已(?:更改|编辑|修改)\s*|(?:changed|edited)\s+)(\d{1,5})\s*(?:个文件|files?\b)/i) ||
+  const waiting=request || hasApproval(owner) || hasApproval(turn);
+  // Only the host's short summary controls can supply a count. The unified
+  // diff contains a total, while activity links can represent reads or repeats.
+  const safe=node=>node && !inactiveSurface(node) && !node.closest(
+    '[data-markdown-text-style],[data-markdown-text-tone],[data-conversation-role],[data-user-message-bubble],pre,code,[contenteditable="true"]') ? node : null;
+  const diff=safe(last(diffLabel));
+  const disclosure=safe(last('button[data-turn-disclosure-button]'));
+  const labelled=safe(last('[data-turn-summary-slot][aria-label],[data-turn-summary-slot] button[aria-label],[data-turn-disclosure-button][aria-label]'));
+  const summary=labelled?.getAttribute('aria-label') || disclosure?.textContent?.trim().slice(0,160) || '';
+  const total=diff?.textContent?.trim().match(/^(?:此智能体修改了\s*(\d{1,5})\s*个文件|This agent changed (\d{1,5}) files?)$/i);
+  const count=summary.match(/(?:已(?:更改|编辑|修改)了?\s*|编辑了\s*|\b(?:changed|edited|modified)\s+)(\d{1,5}|一|a)\s*(?:个文件|files?\b)/i) ||
     summary.match(/(\d{1,5})\s*(?:个文件已(?:更改|修改)|files? (?:changed|modified)\b)/i);
+  const value=total?.[1] ?? total?.[2] ?? count?.[1];
+  const slot=busy ? last('[data-activity-text-slot]') : null;
+  watch?.(slot,disclosure,diff);
   const status=last('[data-test-status]')?.getAttribute('data-test-status');
   const test=['failed','passed','running'].includes(status)?status:'';
-  const raw=last('[data-changed-file-count]')?.getAttribute('data-changed-file-count') ?? count?.[1];
+  const raw=last('[data-changed-file-count]')?.getAttribute('data-changed-file-count') ?? (value==='一' || value==='a' ? '1' : value);
   const files=/^\d{1,5}$/.test(raw) ? Number(raw) : new Set(Array.from(turn?.querySelectorAll('[data-changed-file]')||[],
     n=>n.getAttribute('data-changed-file')).filter(Boolean)).size;
   let activity='working';
   if(busy) {
-    const slot=last('[data-activity-text-slot]');
     const kind=last('[data-tool-kind]')?.getAttribute('data-tool-kind');
     const caption=slot?.closest('[data-markdown-text-style],[data-conversation-role="user"]')?'':slot?.textContent?.trim().slice(0,60)||'';
     if(waiting || /^(?:等待(?:批准|授权|确认)|Waiting for (?:approval|permission))/i.test(caption)) activity='approval';
@@ -75,12 +91,31 @@ function latestTranscript(page,cached){
 }
 function mountTaskSignals(rescan) {
   let owner, page, tracking, initialFinal, ended, pending, cancelled, wasBusy, settle, expiry;
-  let phase='idle',details={},slot;
+  let phase='idle',details={},slot,summary,diff,requestRoot,requests=[];
   const activityObserver=new MutationObserver(rescan);
-  function watchActivity(next) {
-    if(slot===next)return;
-    activityObserver.disconnect();slot=next;
-    if(slot)activityObserver.observe(slot,{subtree:true,characterData:true,childList:true});
+  function watchActivity(next,button,label) {
+    if(slot===next && summary===button && diff===label)return;
+    activityObserver.disconnect();slot=next;summary=button;diff=label;
+    for(const n of [slot,summary,diff])if(n)activityObserver.observe(n,{subtree:true,characterData:true,childList:true});
+  }
+  // Track visibility changes only while a card is mounted. Avoid observing
+  // edits, cursor animation or layout attributes on the rest of the page.
+  const cardObserver=new MutationObserver(rescan);
+  function awaitingInput() {
+    const root=owner.closest(requestScope)||owner;
+    const actions=root.querySelectorAll(requestAction);
+    if(root!==requestRoot || actions.length!==requests.length || requests.some((n,i)=>n!==actions[i])) {
+      cardObserver.disconnect();requestRoot=root;requests=Array.from(actions);
+      for(const action of requests){
+        for(let n=action;n && n!==root;n=n.parentElement)cardObserver.observe(n,{
+          attributes:true,attributeFilter:['hidden','aria-hidden','inert','data-question-open','class','data-codex-approval-surface','data-request-input-submit']});
+      }
+    }
+    return requests.some(action=>{
+      const card=action.closest(requestCard);
+      return card && (card.closest(requestScope)||owner)===root && !inactiveSurface(action) &&
+        !action.closest('[inert],[data-question-open="false"]') && action.checkVisibility({visibilityProperty:true});
+    });
   }
   const has=(turn,selector)=>!!(turn?.matches(selector) || turn?.querySelector(selector));
   function reset() {
@@ -103,11 +138,12 @@ function mountTaskSignals(rescan) {
     // Codex may move the very same editor between cached pages.
     if(owner!==composer || page!==scope || (tracking?.isConnected &&
         (!scope?.contains(tracking) || inactiveSurface(tracking)))){
-      reset();owner=composer;page=scope;
+      reset();cardObserver.disconnect();requests=[];requestRoot=null;owner=composer;page=scope;
     }
     if (!owner || !pane) return {busy:false,phase:'idle'};
     const visibleControl=selector=>[...owner.querySelectorAll(selector)].some(b=>b.offsetWidth && !inactiveSurface(b));
-    const control=hasApproval(owner) || visibleControl(stopControl);
+    const request=awaitingInput();
+    const control=request || hasApproval(owner) || visibleControl(stopControl);
     // Stop is often removed before an approval is answered. Reacquire only
     // the active page's latest turn, including on wake and editor remount.
     if(!control)ended=null;
@@ -141,9 +177,7 @@ function mountTaskSignals(rescan) {
       wasBusy=true;
       phase='working';
       if(needsTaskDetails()) {
-        details=readTaskDetails(tracking,owner,true);
-        const slots=tracking?.querySelectorAll('[data-activity-text-slot]');
-        watchActivity(slots?.[slots.length-1]);
+        details=readTaskDetails(tracking,owner,true,request,watchActivity);
       }else watchActivity(null);
     } else {
       wasBusy=false;
@@ -170,6 +204,8 @@ function mountTaskSignals(rescan) {
     read,affectsTask,
     get active(){return wasBusy || pending;},
     refresh:(composer,pane)=>read(composer,pane,null,true),
-    destroy(){reset();owner=page=null;}
+    get lostControl(){return summary?.isConnected===false || diff?.isConnected===false ||
+      requests.some(n=>!n.isConnected);},
+    destroy(){reset();cardObserver.disconnect();requests=[];requestRoot=owner=page=null;}
   };
 }

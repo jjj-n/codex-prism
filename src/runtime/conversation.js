@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by jjj-n. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by XiGuaOhh. */
 /* Codex Prism · GPL-3.0-only · Modified 2026-12-27 by stone1524. */
@@ -8,7 +9,56 @@
 /* Codex Prism · GPL-3.0-only · 2026-12-14 · Modified 2026-12-18
  * Bind the upstream horizon, ripple field and pointer optics to visible Codex
  * surfaces. Never replace transcript nodes or animate historical turns. */
+// A :has() on html can recheck the entire thread when Chromium recycles
+// one turn. Track native menus and dialogs locally, including cached ones.
+function watchPortals(){
+  const selector='[role="dialog"],[role="menu"]';
+  const hidden='[hidden],[aria-hidden="true"],[data-state="closed"],[data-app-shell-active-page="false"]';
+  const portals=new Set(doc.body.querySelectorAll(selector));
+  function sync(){
+    let modal=false,menu=false;
+    for(const el of portals){
+      if(!el.isConnected || !el.matches(selector)){portals.delete(el);continue;}
+      if(el.closest(hidden))continue;
+      modal ||= el.matches('[role="dialog"][aria-modal="true"]');
+      menu ||= el.matches('[role="menu"][data-state="open"]');
+    }
+    setAttr(de,'data-codex-prism-modal',modal?'1':null);
+    setAttr(de,'data-codex-prism-menu',menu?'1':null);
+  }
+  const changes=new MutationObserver(records=>{
+    let dirty=false,removed=false;
+    for(const change of records){
+      const target=change.target;
+      if(change.type==='attributes'){
+        if(target.matches(selector)){portals.add(target);dirty=true;}
+        else if(!dirty){
+          for(const el of portals)if(target.contains(el)){dirty=true;break;}
+        }
+        continue;
+      }
+      removed ||= change.removedNodes.length>0;
+      // Don't search streaming text, editor content or recycled messages.
+      if(!change.addedNodes.length || (change.addedNodes.length===1 && change.addedNodes[0].nodeType!==1))continue;
+      for(const node of change.addedNodes){
+        if(node.nodeType!==1 || !node.isConnected)continue;
+        if(node.matches(selector)){portals.add(node);dirty=true;}
+        if(!node.firstElementChild || node.closest('[data-turn-transcript],[data-user-message-bubble],.ProseMirror,#codex-prism-mascot-host'))continue;
+        for(const el of node.querySelectorAll(selector)){portals.add(el);dirty=true;}
+      }
+    }
+    if(removed && !dirty){
+      for(const el of portals)if(!el.isConnected){dirty=true;break;}
+    }
+    if(dirty)sync();
+  });
+  changes.observe(doc.body,{childList:true,subtree:true,attributes:true,attributeFilter:[
+    'role','aria-modal','hidden','aria-hidden','data-state','data-app-shell-active-page']});
+  sync();
+  return ()=>{changes.disconnect();portals.clear();};
+}
 function mountConversation() {
+  let stopPortals=watchPortals();
   let pane, composer, rim, layer, sky, glyphs, waves, gridKey;
   let parkedField, releaseTimer, warmupId;
   let streaming = false, home = false, focused = false;
@@ -332,7 +382,9 @@ function mountConversation() {
     settle.extend();
   }
   function scroll(ev) {
-    if(!config.enabled || disposed || sleeping || doc.hidden || (config.performanceMode && !config.freezeOnScroll && !config.mascot.enabled))return;
+    // Deferring recycled turns is useful in lightweight mode too. The
+    // wallpaper engine decides independently whether to pause the video.
+    if(!config.enabled || disposed || sleeping || doc.hidden)return;
     const node=ev.target;
     if(!node?.nodeType)return;
     if(ev.type==='wheel' && (ev.ctrlKey || (!ev.deltaX && !ev.deltaY) ||
@@ -552,6 +604,7 @@ function mountConversation() {
       // attributes. Check cached references only, never scan the sidebar.
       if(change.removedNodes.length){
         controls.checkView();
+        if(tasks.lostControl)scheduleTaskScan();
         if(controls.detached())scheduleScan();
       }
       // Virtualized navigation rows never contain a conversation surface.
@@ -600,7 +653,7 @@ function mountConversation() {
           if (el.matches(titlebarSel) || el.querySelector(titlebarSel)) dock?.schedulePosition();
           if(config.longChat && (el.hasAttribute('data-turn-transcript') || el.querySelector('[data-turn-transcript]')))historyWindow.dirty();
           if(el.matches('[data-user-message-bubble]') || el.querySelector('[data-user-message-bubble]')) rimDirty=true;
-          if(scrolled && (composer?.contains(el) || tasks.affectsTask(change)))scheduleTaskScan();else scheduleScan();
+          if(scrolled && (composer?.contains(el) || el.closest(requestScope) || tasks.affectsTask(change)))scheduleTaskScan();else scheduleScan();
         }
         if (moving() && !config.reduceCodexMotion && !paused() && streaming && count < 4 && el.matches(liveBlock) && pane?.contains(el) && !el.closest('[data-app-shell-active-page="false"]')) {
           animate(el,[{opacity:.35,translate:'0 3px'},{opacity:1,translate:'0 0'}],
@@ -667,6 +720,7 @@ function mountConversation() {
     cancelAnimationFrame(rescanId);rescanId=0;
     endTyping(); clearTimeout(idleTimer);idleTimer=holdUntil=0;endScroll();
     resize.disconnect();observed.clear();observer.disconnect();
+    stopPortals();
     syncThreadFade(null);
     for(const anim of active)anim.cancel();
     if(sleeping && !disposed)feedback.suspend();else feedback.clear();
@@ -689,7 +743,7 @@ function mountConversation() {
       }
       return;
     }
-    if(sleeping){sleeping=false;observe();caret.apply();}
+    if(sleeping){sleeping=false;observe();stopPortals=watchPortals();caret.apply();}
     cancelAnimationFrame(rescanId);pacer.reset();rimDirty=true;skyKey='';scan();
   }
   listen(doc,'visibilitychange',()=>{

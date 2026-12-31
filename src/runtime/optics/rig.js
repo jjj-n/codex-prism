@@ -1,3 +1,4 @@
+/* Codex Prism · GPL-3.0-only · Modified 2026-12-30 by XiGuaOhh. */
 /* Obsidian Prism © 2026 RMvdesi · GPL-3.0-only · RMvdesi/obsidian-prism @ 7a8f205
  * Adapted for Codex Prism, 2026-12-14. Private renderer scope and Codex DOM bindings.
  * 2026-12-18: restore reclaimed pet canvases before focus on desktop switches. */
@@ -3473,6 +3474,7 @@ const mascotRig = (function (G) {
       setOptA(hostEl, 'data-cp-mascot-sb-yield', sbYield, '1');
       if (sbYield) releaseAllDrags();
     };
+    const scrollButton = '[data-scroll-to-bottom],[data-thread-scroll-to-bottom],button[class~="group/scroll-to-bottom"]';
     const isPtOverScrollBottom = (x, y) => {
       if (disposed || !hostEl || !isFin(x) || !isFin(y)) return false;
       if (!sbYield && isFn(hostEl.getBoundingClientRect)) {
@@ -3482,7 +3484,7 @@ const mascotRig = (function (G) {
         } catch {}
       }
       const scope = hostEl.closest?.('[data-app-shell-active-page="true"],[data-app-shell-main-surface]') || doc;
-      const btns = scope?.querySelectorAll?.('[data-scroll-to-bottom], [data-thread-scroll-to-bottom]');
+      const btns = scope?.querySelectorAll?.(scrollButton);
       if (!btns?.length) return false;
       for (const b of btns) {
         if (!b || b.hidden || b.getAttribute?.('aria-hidden') === 'true') continue;
@@ -4167,7 +4169,7 @@ const mascotRig = (function (G) {
     const onSbPointer = (evt) => {
       // A sidebar hit cannot be the conversation's scroll-to-bottom button.
       if (scrollMode && evt.type==='pointermove' && !sbYield && !hostEl.contains(evt.target) &&
-          !evt.target?.closest?.('[data-scroll-to-bottom],[data-thread-scroll-to-bottom]')) return;
+          !evt.target?.closest?.(scrollButton)) return;
       if (!disposed) setSbYield(!evt.target?.closest?.('[data-sidebar-navigation-root],[data-app-action-sidebar-scroll]') &&
         isPtOverScrollBottom(evt.clientX, evt.clientY));
     };
